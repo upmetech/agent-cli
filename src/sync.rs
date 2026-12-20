@@ -174,6 +174,13 @@ fn state(root: &Path, p: &str) -> Result<Option<State>> {
         }
     }
 }
+pub fn reference_text(root: &Path, path: &str) -> Result<String> {
+    let s = state(root, path)?.with_context(|| format!("Missing {path}"))?;
+    ensure!(s.mode & 0o111 == 0, "Executable reference document: {path}");
+    let text = String::from_utf8(s.bytes).with_context(|| format!("Invalid UTF-8 at {path}"))?;
+    ensure!(!text.trim().is_empty(), "Empty document: {path}");
+    Ok(text)
+}
 pub fn local(root: &Path) -> Result<Option<String>> {
     state(root, "agent.toml")?
         .map(|s| String::from_utf8(s.bytes).map_err(Into::into))

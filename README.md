@@ -52,9 +52,23 @@ Each repository has its own agent.toml with a [template] table. Set repository t
 - Each run writes report.html and report.json under tmp/doctor in a unique directory. A full Make run can write optional structured results to AGENT_REPORT_PATH using [the schema](schema/verify.schema.json). A passing JSON document cannot override a failing exit status.
 - Exit codes are 0 for no errors, 1 for diagnostic errors and 2 for a critical or invocation failure. Check warnings and NOT RUN entries for incomplete coverage.
 
+## Checking an Agent Workspace candidate
+
+From the root of an Agent Workspace checkout, run `agent-cli check-reference`.
+This offline command checks required documents, skill headers, layout, versions
+and digest fields. It accepts `UNRELEASED` during development. Before publishing,
+run `agent-cli check-reference --release` to require both lowercase SHA-256
+digests. Verify the values against the approved binaries independently.
+The command reads local files only. It cannot install a candidate or change
+the release used by `sync` or `doctor`.
+
+In a registered workspace both Doctor modes use the same candidate checks for
+the verified `upmetech/agent-workspace` repository and keep the Git audit.
+That repository needs no Makefile. Other repositories follow the Make rules above.
+
 ## Trust boundaries
 
-Both commands require a live stable release check. The workspace release pins both engine binaries by SHA-256. A mismatch triggers a verified replacement and a single restart. There is no project override for trusted sources. Protect release tags and default branches and require independent approval before publishing.
+`sync` and `doctor` require a live stable release check. The workspace release pins both engine binaries by SHA-256. A mismatch triggers a verified replacement and a single restart. There is no project override for trusted sources. Protect release tags and default branches and require independent approval before publishing.
 
 The engine compares the Makefile with the approved template or exempt repository before invoking Make. Verification uses a disposable checkout, a reduced environment and no Makefile.project. Symlinks and submodules can prevent verification. **Only run checks on trusted source code.** Build scripts and tests can execute code with your account's permissions. Review local logs before sharing them.
 

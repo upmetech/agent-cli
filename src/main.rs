@@ -118,7 +118,18 @@ use std::fs;
 #[command(version, about)]
 struct Cli {
     #[command(subcommand)]
-    command: Command,
+    command: Action,
+}
+#[derive(clap::Subcommand)]
+enum Action {
+    /// Validate a local agent-workspace checkout without installing it
+    CheckReference {
+        /// Require approved binary digest formats for both platforms
+        #[arg(long)]
+        release: bool,
+    },
+    #[command(flatten)]
+    Workspace(Command),
 }
 #[derive(clap::Subcommand)]
 enum Command {
@@ -202,15 +213,29 @@ fn run(root: &Path, rel: &release::Release, cmd: Command) -> Result<u8> {
     }
 }
 fn start() -> Result<u8> {
-    let cli = Cli::parse();
-    if let Command::Doctor(opts) = &cli.command {
+    let command = match Cli::parse().command {
+        Action::CheckReference { release } => {
+            return match release::check_reference(&std::env::current_dir()?, release) {
+                Ok(()) => {
+                    println!("Reference validation passed");
+                    Ok(0)
+                }
+                Err(e) => {
+                    eprintln!("Invalid reference: {e:#}");
+                    Ok(1)
+                }
+            };
+        }
+        Action::Workspace(command) => command,
+    };
+    if let Command::Doctor(opts) = &command {
         ensure!(
             opts.jobs != Some(0) && opts.heavy_jobs != Some(0),
             "Concurrency limits must be positive"
         );
     }
     let reference=release::latest().context("Cannot verify the latest agent-workspace release. Check connectivity and release availability.")?;
-    run(&std::env::current_dir()?, &reference, cli.command)
+    run(&std::env::current_dir()?, &reference, command)
 }
 fn main() -> std::process::ExitCode {
     match start() {

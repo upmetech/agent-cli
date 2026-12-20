@@ -180,7 +180,9 @@ struct Profile {
     template: Template,
 }
 pub fn profile(input: &str) -> Result<Template> {
-    let t = decode::<Profile>(input)?.template;
+    validate_template(decode::<Profile>(input)?.template)
+}
+pub fn validate_template(t: Template) -> Result<Template> {
     if t.enabled == Some(false) {
         ensure!(
             t.reason.as_ref().is_some_and(|s| !s.trim().is_empty())

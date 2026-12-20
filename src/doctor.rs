@@ -106,7 +106,7 @@ fn origin(path: &Path, slug: &str) -> Result<()> {
 }
 fn authorize(api: &Cache, slug: &str, path: &Path) -> Result<(Vec<u8>, Option<String>)> {
     let local = sync::local(path)?.context("Missing repository agent.toml")?;
-    let profile = if matches!(slug, REGISTRY | "upmetech/agent-workspace") {
+    let profile = if slug == REGISTRY {
         let mut table = local
             .parse::<toml::Table>()
             .map_err(|_| anyhow::anyhow!("Invalid reference TOML"))?;
@@ -172,6 +172,16 @@ pub fn run(
     opts: &crate::Options,
     out: &Path,
 ) -> Result<Vec<Finding>> {
+    run_with_cache(root, c, rel, opts, out, Cache::default())
+}
+fn run_with_cache(
+    root: &Path,
+    c: &Config,
+    rel: &Release,
+    opts: &crate::Options,
+    out: &Path,
+    api: Cache,
+) -> Result<Vec<Finding>> {
     let mut findings = sync::inspect(
         root,
         &rel.tree,
@@ -212,7 +222,6 @@ pub fn run(
         }
         return Ok(findings);
     }
-    let api = Cache::default();
     let registry = (|| -> Result<()> {
         let rev = api.head(REGISTRY, "HEAD")?;
         let data = api.file(REGISTRY, &rev, "agent.toml")?;
@@ -250,6 +259,18 @@ pub fn run(
                 anyhow::bail!("{e}")
             }
             tasks.push(Job::Audit(repo.clone()));
+            if slug == crate::release::WS {
+                let (level, message, action) = match crate::release::check_reference(&dir, false) {
+                    Ok(()) => ("info", "Reference validation passed".to_owned(), ""),
+                    Err(e) => (
+                        "error",
+                        format!("Invalid reference: {e:#}"),
+                        "Run agent-cli check-reference in the reference repository.",
+                    ),
+                };
+                findings.push(Finding::new("REF001", level, &dir, message, action));
+                return Ok(());
+            }
             let (file, exemption) = authorize(&api, slug, &dir)?;
             let templated = exemption.is_none();
             if let Some(reason) = exemption {
@@ -303,6 +324,76 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn registered_reference_does_not_require_make() {
+        use crate::release::WS;
+        use base64::Engine;
+        use serde_json::json;
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let dir = root.join("src/reference");
+        fs::create_dir_all(&dir).unwrap();
+        for args in [
+            vec!["init", "-q"],
+            vec![
+                "remote",
+                "add",
+                "origin",
+                "https://github.com/upmetech/agent-workspace.git",
+            ],
+        ] {
+            assert!(
+                Command::new("git")
+                    .current_dir(&dir)
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        let inventory =
+            format!("[[repositories]]\nname='reference'\nurl='https://github.com/{WS}'");
+        let cfg = config::parse(&(config::initial("fixture", "0.1.0") + &inventory)).unwrap();
+        let sha = "a".repeat(40);
+        let rel = Release {
+            version: "0.1.0".into(),
+            sha: sha.clone(),
+            tree: sync::Tree::default(),
+        };
+        let content = base64::engine::general_purpose::STANDARD.encode(inventory);
+        for full in [false, true] {
+            let api = Cache::default();
+            for (key, value) in [
+                (format!("repos/{REGISTRY}/commits/HEAD"), json!({"sha":sha})),
+                (
+                    format!("repos/{REGISTRY}/contents/agent.toml?ref={sha}"),
+                    json!({"type":"file","encoding":"base64","content":content}),
+                ),
+                (format!("repos/{WS}"), json!({"default_branch":"main"})),
+                (format!("repos/{WS}/branches?per_page=100"), json!([])),
+                (
+                    format!("repos/{WS}/pulls?state=all&per_page=100"),
+                    json!([]),
+                ),
+            ] {
+                api.cached(&key, || Ok(value)).unwrap();
+            }
+            let opts = crate::Options {
+                full,
+                ..Default::default()
+            };
+            let results = run_with_cache(root, &cfg, &rel, &opts, root, api).unwrap();
+            assert!(results.iter().any(|f| f.code == "REF001"
+                && f.level == "error"
+                && f.message.contains("agent.toml")));
+            assert!(results.iter().any(|f| f.code.starts_with("GIT")));
+            assert!(
+                !results
+                    .iter()
+                    .any(|f| f.code.starts_with("MAKE") || f.code == "REPO001")
+            );
+        }
+    }
     #[test]
     fn profile_uses_remote_approval() {
         use base64::Engine;

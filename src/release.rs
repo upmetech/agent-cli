@@ -48,7 +48,7 @@ use std::{
     path::Path,
     process::Command,
 };
-const WS: &str = "upmetech/agent-workspace";
+pub const WS: &str = "upmetech/agent-workspace";
 const CLI: &str = "upmetech/agent-cli";
 const API: &str = "https://api.github.com/repos";
 pub const REQUIRED: [&str; 8] = [
@@ -77,20 +77,89 @@ fn managed(path: &str) -> bool {
                 .all(|c| !matches!(c, "" | "." | "..") && !c.contains(['?', '#', '%', '\\'])))
 }
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Metadata {
     workspace: Pin,
     engine: Engine,
+    template: config::Template,
 }
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Pin {
     version: String,
 }
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Engine {
     version: String,
     sha256_darwin_arm64: String,
     sha256_linux_x86_64: String,
 }
+fn metadata(input: &str, stable: bool) -> Result<Metadata> {
+    let pin: Metadata = config::decode(input)?;
+    ensure!(
+        config::version(&pin.workspace.version) && config::version(&pin.engine.version),
+        "Expected stable X.Y.Z versions"
+    );
+    ensure!(
+        pin.template.enabled == Some(false),
+        "Reference must declare its template exception"
+    );
+    let template = config::validate_template(pin.template)?;
+    for (platform, hash) in [
+        ("darwin_arm64", &pin.engine.sha256_darwin_arm64),
+        ("linux_x86_64", &pin.engine.sha256_linux_x86_64),
+    ] {
+        ensure!(
+            (!stable && hash == "UNRELEASED")
+                || (hash.len() == 64
+                    && hash
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))),
+            "Expected lowercase SHA-256 for engine.sha256_{platform}"
+        );
+    }
+    Ok(Metadata { template, ..pin })
+}
+
+pub fn check_reference(root: &Path, stable: bool) -> Result<()> {
+    use crate::sync::reference_text;
+    metadata(&reference_text(root, "agent.toml")?, stable)?;
+    for path in REQUIRED {
+        let text = reference_text(root, path)?;
+        if !path.contains('/') {
+            for rule in REQUIRED.iter().filter(|p| p.starts_with(".agents/rules/")) {
+                ensure!(text.contains(rule), "{path} must reference {rule}");
+            }
+        } else if let Some(name) = path
+            .strip_prefix(".agents/skills/")
+            .and_then(|v| v.strip_suffix("/SKILL.md"))
+        {
+            let mut lines = text.lines();
+            ensure!(
+                lines.next() == Some("---")
+                    && lines.next() == Some(format!("name: {name}").as_str())
+                    && lines
+                        .next()
+                        .and_then(|l| l.strip_prefix("description: "))
+                        .is_some_and(|s| !s.trim().is_empty())
+                    && lines.any(|l| l == "---"),
+                "Invalid front matter in {path}"
+            );
+        }
+    }
+    for entry in walkdir::WalkDir::new(root.join(".agents")).follow_root_links(false) {
+        let entry = entry?;
+        let path = entry.path().strip_prefix(root)?;
+        ensure!(
+            REQUIRED.iter().any(|p| Path::new(p).starts_with(path)),
+            "Unexpected reference path {}",
+            path.display()
+        );
+    }
+    Ok(())
+}
+
 pub struct Release {
     pub version: String,
     pub tree: Tree,
@@ -118,6 +187,9 @@ version="{version}"
 version="{engine}"
 sha256_darwin_arm64="{hash}"
 sha256_linux_x86_64="{hash}"
+[template]
+enabled=false
+reason="Reference"
 "#
     );
     let release = json!({"tag_name":format!("v{version}"),"draft":false,"prerelease":false});
@@ -224,9 +296,9 @@ pub fn latest() -> Result<Release> {
         .and_then(|v| v.strip_prefix('v'))
         .context("Expected vX.Y.Z")?;
     let sha = revision(v)?;
-    let pin: Metadata = toml::from_str(std::str::from_utf8(&raw(&sha, "agent.toml")?)?)?;
+    let pin = metadata(std::str::from_utf8(&raw(&sha, "agent.toml")?)?, true)?;
     ensure!(
-        pin.workspace.version == v && config::version(&pin.engine.version),
+        pin.workspace.version == v,
         "Release metadata does not match tag"
     );
     update(&pin.engine)?;
