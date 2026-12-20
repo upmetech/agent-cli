@@ -1,0 +1,67 @@
+# Agent CLI
+
+A Rust command-line tool for keeping development workspaces consistent and checking the health of their Git repositories. The checks run without an AI model. Agents can use the findings and recommendations to investigate problems.
+
+## Getting started
+
+The first stable pair of releases is pending. Until both are available, use the development tests below. Normal commands stop before touching a project if the latest reference cannot be verified.
+
+Download the appropriate binary from [Agent CLI releases](https://github.com/upmetech/agent-cli/releases). Verify its SHA-256 against the engine pin in the latest approved [Agent Workspace release](https://github.com/upmetech/agent-workspace/releases). Install it as `agent-cli` in a user-owned directory on PATH with executable permissions. Start from an empty directory.
+
+```sh
+agent-cli sync
+agent-cli doctor
+agent-cli doctor --full --jobs 6 --heavy-jobs 2
+```
+
+Sync installs the reference and creates agent.toml. Edit .agents/rules/project.md for project instructions. Add custom skills in their own directories under .agents/skills. Doctor lists those directories without reading their content. Changes to managed files can be overwritten by sync. Back up intentional changes before running it. On a first installation, resolve conflicting files before retrying. Do not edit the installed workspace version by hand.
+
+## Project settings
+
+Keep the workspace version written by sync. This example shows optional settings and their placement.
+
+```toml
+[workspace]
+version = "0.1.0"
+additional_directories = ["design"]
+additional_files = ["NOTES.md"]
+
+[project]
+name = "demo"
+language = "en"
+
+[execution]
+jobs = 6
+heavy_jobs = 2
+
+[git]
+stale_branch_days = 14
+stale_worktree_days = 14
+```
+
+Languages are en and ru. Technical details and command output can remain in English. Omit execution limits for CPU-based defaults. Command-line values override project settings.
+
+For repository checks, authenticate with `gh auth login`. Add the approved array of `[[repositories]]` entries to the root file, each with a local name under src and a canonical HTTPS GitHub URL. The complete list must match the private upmetech/upme-project registry on its default branch. The current build supports that registry only. An empty workspace needs no private access. Use `agent-cli doctor --repo NAME` to restrict the run to one registered clone.
+
+Each repository has its own agent.toml with a [template] table. Set repository to "upmetech/upme-service-template" and version to the current stable version without the v prefix. Alternatively use enabled = false with a nonempty reason for an approved exception. The local profile must match the default branch.
+
+## What runs
+
+- Doctor checks layout, standard skills, Git worktrees, branches and pull requests. It never cleans up Git state. It runs `make verify-template` for templated repositories. There is no automatic fallback to a full build.
+- With `--full`, Doctor runs `make verify` instead. This target must include template checks where applicable. Only these full jobs consume the heavy job budget.
+- Each run writes report.html and report.json under tmp/doctor in a unique directory. A full Make run can write optional structured results to AGENT_REPORT_PATH using [the schema](schema/verify.schema.json). A passing JSON document cannot override a failing exit status.
+- Exit codes are 0 for no errors, 1 for diagnostic errors and 2 for a critical or invocation failure. Check warnings and NOT RUN entries for incomplete coverage.
+
+## Trust boundaries
+
+Both commands require a live stable release check. The workspace release pins both engine binaries by SHA-256. A mismatch triggers a verified replacement and a single restart. There is no project override for trusted sources. Protect release tags and default branches and require independent approval before publishing.
+
+The engine compares the Makefile with the approved template or exempt repository before invoking Make. Verification uses a disposable checkout, a reduced environment and no Makefile.project. Symlinks and submodules can prevent verification. **Only run checks on trusted source code.** Build scripts and tests can execute code with your account's permissions. Review local logs before sharing them.
+
+## Development
+
+Use stable Rust with rustfmt and Clippy, Git, Make and a POSIX shell. Run `make verify` for formatting, lint, tests and a debug build. Optionally set REFERENCE_TEST_TREE to the absolute path of an Agent Workspace checkout to exercise the two-project test with its files. The variable is used only by tests.
+
+Run `make package` on macOS ARM64 or Linux x86_64 with shasum installed. The native asset and its digest are produced locally under the Cargo release directory. Publish agent-cli-darwin-arm64 and agent-cli-linux-amd64 under the engine version tag first. Then pin their digests in Agent Workspace and verify the reference before publishing it. Packaging never publishes.
+
+Licensed under [Apache-2.0](LICENSE).
