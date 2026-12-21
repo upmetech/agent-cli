@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Agent CLI verification report v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "status", "duration_ms", "checks"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "status": {"enum": ["passed", "failed"]},
+    "duration_ms": {"$ref": "#/$defs/ms"},
+    "metrics": {"type": "object"},
+    "checks": {"type": "array", "items": {"$ref": "#/$defs/check"}}
+  },
+  "$defs": {
+    "ms": {"type": "integer", "minimum": 0, "maximum": 18446744073709551615},
+    "text": {"type": "string", "minLength": 1},
+    "check": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name", "status", "duration_ms"],
+      "properties": {
+        "id": {"$ref": "#/$defs/text"},
+        "name": {"$ref": "#/$defs/text"},
+        "status": {"enum": ["passed", "failed", "skipped"]},
+        "duration_ms": {"$ref": "#/$defs/ms"},
+        "metrics": {"type": "object"},
+        "issues": {"type": "array", "items": {"$ref": "#/$defs/issue"}}
+      }
+    },
+    "issue": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["level", "message"],
+      "properties": {
+        "level": {"enum": ["error", "warning", "info"]},
+        "message": {"$ref": "#/$defs/text"},
+        "path": {"$ref": "#/$defs/text"}
+      }
+    }
+  }
+}

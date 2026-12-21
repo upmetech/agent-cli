@@ -1,0 +1,3 @@
+[template]
+enabled = false
+reason = "Standalone Rust workspace engine with its own Cargo build and verification."
