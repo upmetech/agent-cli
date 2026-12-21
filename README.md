@@ -4,9 +4,31 @@ A Rust command-line tool for keeping development workspaces consistent and check
 
 ## Getting started
 
-The first stable pair of releases is pending. Until both are available, use the development tests below. Normal commands stop before touching a project if the latest reference cannot be verified.
+The installer becomes available after this change lands on main and the first
+stable Agent CLI release is published. Both `sync` and `doctor` also need an
+approved [Agent Workspace release](https://github.com/upmetech/agent-workspace/releases).
 
-Download the appropriate binary from [Agent CLI releases](https://github.com/upmetech/agent-cli/releases). Verify its SHA-256 against the engine pin in the latest approved [Agent Workspace release](https://github.com/upmetech/agent-workspace/releases). Install it as `agent-cli` in a user-owned directory on PATH with executable permissions. Start from an empty directory.
+On macOS ARM64 or Linux x86_64 with curl and either sha256sum or shasum, run:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/upmetech/agent-cli/main/install.sh | sh
+export PATH="$HOME/.local/bin:$PATH"
+agent-cli --version
+```
+
+The installer selects the native binary from the latest stable
+[Agent CLI release](https://github.com/upmetech/agent-cli/releases), checks its
+SHA-256 against checksums.txt from that release and replaces
+`~/.local/bin/agent-cli` atomically. It needs no sudo, Rust or Python. Add
+the export to your shell profile if needed. If a release changes during a
+download, retry the installation.
+
+This method trusts the installer on main and the GitHub release publisher.
+For independent verification, review the installer before running it or
+download the exact binary named by the approved Agent Workspace engine pin,
+compare its SHA-256 with that pin and install it manually as `agent-cli`.
+
+Start in an empty project directory.
 
 ```sh
 agent-cli sync
@@ -76,6 +98,31 @@ The engine compares the Makefile with the approved template or exempt repository
 
 Use stable Rust with rustfmt and Clippy, Git, Make and a POSIX shell. Run `make verify` for formatting, lint, tests and a debug build. Optionally set REFERENCE_TEST_TREE to the absolute path of an Agent Workspace checkout to exercise the two-project test with its files. The variable is used only by tests.
 
-Run `make package` on macOS ARM64 or Linux x86_64 with shasum installed. The native asset and its digest are produced locally under the Cargo release directory. Publish agent-cli-darwin-arm64 and agent-cli-linux-amd64 under the engine version tag first. Then pin their digests in Agent Workspace and verify the reference before publishing it. Packaging never publishes.
+Run `make package` on macOS ARM64 or Linux x86_64 with shasum installed.
+The native binary and its digest are produced locally under the Cargo release
+directory. Local packaging never publishes.
+
+## Release process
+
+Pull requests to main and pushes to main run the native checks on macOS
+ARM64 and Ubuntu 22.04 x86_64. Download the `distribution` artifact from the
+workflow run to inspect both binaries and checksums.txt. Restore executable
+permissions with chmod after unzipping. PR artifacts are for testing only.
+
+After independent maintainer approval, push a protected stable tag such as
+`v0.1.0` pointing to the approved commit on main. The workflow requires
+both native builds to report the tagged Cargo version. It checks the hashes
+again before publishing these three files to GitHub Releases:
+
+- `agent-cli-darwin-arm64`
+- `agent-cli-linux-amd64`
+- `checksums.txt`
+
+Only the tag publication job requests write access. Restrict creation,
+movement and deletion of release tags to authorized maintainers. After
+publication, verify the binaries independently, pin their hashes and engine
+version in Agent Workspace and approve its release separately. Existing
+installations follow the approved workspace pin, so coordinate the two
+releases to avoid a temporary return to the previous engine version.
 
 Licensed under [Apache-2.0](LICENSE).
