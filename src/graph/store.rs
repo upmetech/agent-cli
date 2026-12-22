@@ -3,6 +3,17 @@ use super::{
     *,
 };
 use rusqlite::{Connection, OptionalExtension, params};
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Packet {
+    schema_version: u8,
+    repo: String,
+    revision: String,
+    input_digest: String,
+    analyzer_version: u32,
+    #[serde(flatten)]
+    facts: Graph,
+}
 pub fn execute(root: &Path, a: &GraphArgs, i: &Inputs) -> Result<Option<(Value, u8)>> {
     let file = safe(root, Path::new(".agent/graph/graph.db"))?;
     for ext in ["db-wal", "db-shm", "db-journal"] {
@@ -18,7 +29,22 @@ pub fn execute(root: &Path, a: &GraphArgs, i: &Inputs) -> Result<Option<(Value, 
             1,
         )));
     }
-    let exists = file.exists();
+    if !file.exists() {
+        let dir = file.parent().unwrap();
+        fs::create_dir_all(dir)?;
+        let tmp = tempfile::NamedTempFile::new_in(dir)?;
+        {
+            let init = Connection::open(tmp.path())?;
+            init.execute_batch(include_str!("schema.sql"))?;
+            init.execute_batch("PRAGMA application_id=0x41473531; PRAGMA user_version=1;")?;
+        }
+        if let Err(e) = tmp.persist_noclobber(&file) {
+            ensure!(
+                e.error.kind() == std::io::ErrorKind::AlreadyExists,
+                "invalid_snapshot"
+            );
+        }
+    }
     let mut db = if status || verify {
         Connection::open_with_flags(file, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?
     } else {
@@ -26,7 +52,7 @@ pub fn execute(root: &Path, a: &GraphArgs, i: &Inputs) -> Result<Option<(Value, 
         Connection::open(file)?
     };
     db.busy_timeout(std::time::Duration::from_secs(2))?;
-    if exists {
+    {
         let identity: i64 = db.query_row("PRAGMA application_id", [], |r| r.get(0))?;
         let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         ensure!(identity == 0x41473531 && version == 1, "invalid_snapshot");
@@ -38,9 +64,6 @@ pub fn execute(root: &Path, a: &GraphArgs, i: &Inputs) -> Result<Option<(Value, 
                 == blank.query_row(schema, [], |r| r.get::<_, Option<String>>(0))?,
             "invalid_snapshot"
         );
-    } else {
-        db.execute_batch(include_str!("schema.sql"))?;
-        db.execute_batch("PRAGMA application_id=0x41473531; PRAGMA user_version=1;")?;
     }
     if verify {
         let mut copy = Connection::open_in_memory()?;
@@ -82,18 +105,35 @@ pub fn execute(root: &Path, a: &GraphArgs, i: &Inputs) -> Result<Option<(Value, 
                 r.get::<_, String>(0)
             })
             .optional()?;
+        let create = || Packet {
+            schema_version: 1,
+            repo: repo.clone(),
+            revision: meta["head"].as_str().unwrap().to_string(),
+            input_digest: key.clone(),
+            analyzer_version: inputs::ANALYZER_VERSION,
+            facts: extract::repo(i, repo),
+        };
         let part = if let Some(raw) = cached {
-            serde_json::from_str(&raw)?
+            let packet: Packet = serde_json::from_str(&raw)?;
+            ensure!(
+                packet.schema_version == 1
+                    && packet.repo == *repo
+                    && packet.input_digest == key
+                    && packet.revision == meta["head"]
+                    && packet.analyzer_version == inputs::ANALYZER_VERSION,
+                "invalid_snapshot"
+            );
+            packet
         } else {
-            extract::repo(i, repo)
+            create()
         };
         if verify {
-            let fresh = extract::repo(i, repo);
+            let fresh = create();
             clean_packets.push((key.clone(), serde_json::to_string(&fresh)?));
-            full.merge(fresh)
+            full.merge(fresh.facts);
         }
         packets.push((key, serde_json::to_string(&part)?));
-        graph.merge(part);
+        graph.merge(part.facts);
     }
     tx.commit()?;
     extract::link(i, &mut graph);

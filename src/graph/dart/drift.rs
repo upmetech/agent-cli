@@ -37,7 +37,10 @@ pub(super) fn schema(i: &Inputs, a: &App, classes: &Index, g: &mut Graph) -> Loc
     );
     if let Some(daos) = rx!(r"daos:\s*\[([^\]]*)\]").captures(&attrs[1]) {
         for dao in daos[1].split(',').map(str::trim).filter(|s| !s.is_empty()) {
-            if classes.contains_key(dao) {
+            if classes
+                .get(dao)
+                .is_some_and(|c| c.base.contains(&format!("DatabaseAccessor<{db}>")))
+            {
                 out.daos.insert(getter(dao), dao.to_owned());
             }
         }
@@ -98,7 +101,11 @@ impl Local {
                 g.issue("unresolved_table", &c[2]);
                 continue;
             };
-            let expression = body[c.get(0).unwrap().end()..].split(';').next().unwrap();
+            let tail = &body[c.get(0).unwrap().end()..];
+            let expression = rx!(r"\b(?:select|into|update|delete)\s*\(|;")
+                .split(tail)
+                .next()
+                .unwrap_or_default();
             let (kind, mode) = match &c[1] {
                 "select" if expression.contains(".watch") => ("WATCHES", "watch"),
                 "select" if expression.contains(".get") => ("READS", "get"),
@@ -118,4 +125,28 @@ impl Local {
             g.edge(action, kind, table, json!({"access":mode,"sources":chain}));
         }
     }
+}
+
+#[test]
+fn graph_separate_queries() {
+    let mut db = Local::default();
+    db.tables.insert("a".into(), "first".into());
+    db.tables.insert("b".into(), "second".into());
+    let mut g = Graph::default();
+    db.access(
+        &mut g,
+        "event",
+        "Future.wait([select(a).get(),select(b).watch()]);",
+        &[],
+    );
+    assert!(
+        g.edges
+            .values()
+            .any(|e| e["to"] == "first" && e["type"] == "READS")
+    );
+    assert!(
+        g.edges
+            .values()
+            .any(|e| e["to"] == "second" && e["type"] == "WATCHES")
+    );
 }

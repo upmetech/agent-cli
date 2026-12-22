@@ -106,6 +106,7 @@ struct Source {
 #[derive(Serialize, Deserialize, Default, Debug, Clone, PartialEq)]
 struct Graph {
     nodes: Map<String, Value>,
+    #[serde(rename = "localEdges")]
     edges: Map<String, Value>,
     diagnostics: Vec<Value>,
     uses: Vec<Value>,

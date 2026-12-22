@@ -356,6 +356,7 @@ fn graph_drift() {
         "_api.loadItem();",
         "_api.loadItem(); db.itemDao.get(); db.itemDao.put();",
     );
+    app = app.replace("final Client _api;", "final Client _api; final Local db;");
     app += r#"
 @DriftDatabase(tables:[Items],daos:[ItemDao])
 class Local extends _$Local {}
@@ -409,6 +410,9 @@ class ItemDao extends DatabaseAccessor<Local> {
         );
     }
     assert!(!data.to_string().contains("WATCHES"));
+    fs::write(&path, app.replace("final Local db;", "final Other db;")).unwrap();
+    let foreign = cli(r, &["build"], 1);
+    assert!(!foreign.to_string().contains("WRITES"));
     fs::write(
         &path,
         app.replace(
@@ -421,4 +425,72 @@ class ItemDao extends DatabaseAccessor<Local> {
     assert!(updated.to_string().contains("WATCHES"));
     assert!(updated.to_string().contains("delete"));
     assert!(!updated.to_string().contains("READS"));
+}
+#[test]
+fn graph_ignore_literals() {
+    let d = flutter();
+    let r = d.path();
+    let path = r.join("src/alpha/app.dart");
+    fs::write(
+        &path,
+        fs::read_to_string(&path).unwrap().replace(
+            "_bloc.add(const Reload());",
+            "print('_bloc.add(const Reload())');",
+        ),
+    )
+    .unwrap();
+    let v = cli(r, &["callers", "operation:alpha:http:list"], 0);
+    assert!(!v.to_string().contains("Reload"));
+}
+#[test]
+fn graph_packet() {
+    let d = workspace();
+    let r = d.path();
+    cli(r, &["build"], 0);
+    let db = rusqlite::Connection::open(r.join(".agent/graph/graph.db")).unwrap();
+    let raw: String = db
+        .query_row("SELECT body FROM packets", [], |row| row.get(0))
+        .unwrap();
+    let v: Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(v["schemaVersion"], 1);
+    assert_eq!(v["repo"], "alpha");
+    assert!(v["localEdges"].is_object());
+    assert_eq!(v["inputDigest"].as_str().unwrap().len(), 64);
+}
+#[test]
+fn graph_concurrent_publish() {
+    let d = workspace();
+    let r = d.path();
+    cli(r, &["build"], 0);
+    fs::write(
+        r.join("src/alpha/api.yaml"),
+        "swagger: '2.0'\npaths: {/ping: {get: {operationId: ping}}}",
+    )
+    .unwrap();
+    let barrier = std::sync::Barrier::new(4);
+    std::thread::scope(|scope| {
+        let joins = ["build", "coverage", "build", "status"].map(|action| {
+            let barrier = &barrier;
+            scope.spawn(move || {
+                barrier.wait();
+                if action == "status" {
+                    let result = Command::new(env!("CARGO_BIN_EXE_agent-cli"))
+                        .args(["graph", "status", "--json", "--registry", "registry.toml"])
+                        .current_dir(r)
+                        .output()
+                        .unwrap();
+                    assert!(matches!(result.status.code(), Some(0 | 1)));
+                    None
+                } else {
+                    Some(cli(r, &[action], 0)["snapshotId"].clone())
+                }
+            })
+        });
+        let ids = joins
+            .into_iter()
+            .filter_map(|j| j.join().unwrap())
+            .collect::<Vec<_>>();
+        assert!(ids.iter().all(|i| i == &ids[0]));
+    });
+    cli(r, &["verify"], 0);
 }

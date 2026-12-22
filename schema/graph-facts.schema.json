@@ -3,17 +3,22 @@
   "type": "object",
   "required": [
     "nodes",
-    "edges",
+    "localEdges",
     "offers",
     "uses",
     "diagnostics",
-    "evidence"
+    "evidence",
+    "schemaVersion",
+    "repo",
+    "inputDigest",
+    "analyzerVersion",
+    "revision"
   ],
   "properties": {
     "nodes": {
       "type": "object"
     },
-    "edges": {
+    "localEdges": {
       "type": "object"
     },
     "offers": {
@@ -27,6 +32,22 @@
     },
     "evidence": {
       "type": "object"
+    },
+    "schemaVersion": {
+      "const": 1
+    },
+    "repo": {
+      "type": "string"
+    },
+    "inputDigest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "analyzerVersion": {
+      "type": "integer"
+    },
+    "revision": {
+      "type": "string"
     }
   }
 }
