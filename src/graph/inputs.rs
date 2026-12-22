@@ -19,7 +19,7 @@ pub struct Inputs {
 impl Inputs {
     pub fn evidence(&self, g: &mut Graph, repo: &str, path: &str, line: usize) -> String {
         let key = id("source", &[repo, path, &line.to_string()]);
-        g.evidence.entry(key.clone()).or_insert_with(||json!({"repo":repo,"file":path,"line":line,"endLine":line,"revision":self.meta[repo]["head"],"digest":self.meta[repo]["files"][path],"dirty":self.meta[repo]["dirty"][path],"analyzerVersion":2}));
+        g.evidence.entry(key.clone()).or_insert_with(||json!({"repo":repo,"file":path,"line":line,"endLine":line,"revision":self.meta[repo]["head"],"digest":self.meta[repo]["files"][path],"dirty":self.meta[repo]["dirty"][path],"analyzerVersion":3}));
         key
     }
 }
@@ -276,7 +276,7 @@ pub fn capture(root: &Path, a: &GraphArgs) -> Result<Inputs> {
             );
             content.insert(file, body);
         }
-        meta.insert(k.clone(),json!({"checkout":base.strip_prefix(root)?,"head":head,"files":hashes,"dirty":dirty,"profile":hash(&raw),"analyzerVersion":2}));
+        meta.insert(k.clone(),json!({"checkout":base.strip_prefix(root)?,"head":head,"files":hashes,"dirty":dirty,"profile":hash(&raw),"analyzerVersion":3}));
         files.insert(k.clone(), content);
     }
     ensure!(

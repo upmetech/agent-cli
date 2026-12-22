@@ -276,3 +276,78 @@ fn graph_flutter() {
     assert_eq!(nodes.iter().filter(|n| n["type"] == "Action").count(), 2);
     assert_eq!(v["edges"].as_array().unwrap().len(), 4);
 }
+#[test]
+fn graph_drift() {
+    let d = flutter();
+    let r = d.path();
+    let path = r.join("src/alpha/app.dart");
+    let mut app = fs::read_to_string(&path).unwrap().replace(
+        "_api.loadItem();",
+        "_api.loadItem(); db.itemDao.get(); db.itemDao.put();",
+    );
+    app += r#"
+@DriftDatabase(tables:[Items],daos:[ItemDao])
+class Local extends _$Local {}
+class Items extends Table {
+ TextColumn get key => text()();
+ TextColumn get payload => text().nullable()();
+ Set<Column> get primaryKey => {key};
+}
+class Other extends Table {}
+class ItemDao extends DatabaseAccessor<Local> {
+ void get()=>select(items).get();
+ void put()=>into(items).insertOnConflictUpdate(row);
+ void observe()=>select(items).watch();
+ void clear()=>delete(items).go();
+}
+"#;
+    fs::write(&path, &app).unwrap();
+    let cfg = r.join("graph.toml");
+    fs::write(
+        &cfg,
+        format!(
+            "[databases]\ndemo='Local'\n{}",
+            fs::read_to_string(&cfg).unwrap()
+        ),
+    )
+    .unwrap();
+    let v = cli(r, &["build"], 0);
+    let tables = v["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|n| n["type"] == "Model")
+        .collect::<Vec<_>>();
+    assert_eq!(tables.len(), 1);
+    assert_eq!(tables[0]["properties"]["pk"][0], "key");
+    let data = cli(
+        r,
+        &["show", tables[0]["id"].as_str().unwrap(), "--view", "data"],
+        0,
+    );
+    for ty in ["READS", "WRITES"] {
+        assert_eq!(
+            data["edges"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|e| e["type"] == ty)
+                .count(),
+            2,
+            "{data}"
+        );
+    }
+    assert!(!data.to_string().contains("WATCHES"));
+    fs::write(
+        &path,
+        app.replace(
+            "db.itemDao.get(); db.itemDao.put();",
+            "db.itemDao.observe(); db.itemDao.clear();",
+        ),
+    )
+    .unwrap();
+    let updated = cli(r, &["build"], 0);
+    assert!(updated.to_string().contains("WATCHES"));
+    assert!(updated.to_string().contains("delete"));
+    assert!(!updated.to_string().contains("READS"));
+}

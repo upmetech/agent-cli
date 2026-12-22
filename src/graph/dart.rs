@@ -10,7 +10,9 @@ struct Member {
     body: String,
     line: usize,
 }
+mod drift;
 struct Class {
+    members: Vec<String>,
     file: String,
     line: usize,
     base: String,
@@ -50,6 +52,7 @@ fn index(files: &Map<String, String>, g: &mut Graph) -> Index {
             };
             let name = &raw[name.byte_range()];
             let mut cl = Class {
+                members: vec![],
                 file: file.clone(),
                 line: node.start_position().row + 1,
                 base: raw[node.start_byte()..body.start_byte()].to_string(),
@@ -64,6 +67,9 @@ fn index(files: &Map<String, String>, g: &mut Graph) -> Index {
             {
                 let text =
                     rx!(r"(?m)//[^\n]*|(?s:/\*.*?\*/)").replace_all(&raw[m.byte_range()], "");
+                if cl.base.contains("extends Table") {
+                    cl.members.push(text.to_string());
+                }
                 if let Some(cap) =
                     rx!(r"^(?:late\s+)?(?:final\s+)?(\w+)\??\s+(\w+)\s*;").captures(&text)
                 {
@@ -135,6 +141,7 @@ pub(super) fn extract_app(i: &Inputs, a: &App, g: &mut Graph) {
     };
     let api = extract::routes(raw, &a.contract, files, g);
     let ctx = Context {
+        local: drift::schema(i, a, &index, g),
         inputs: i,
         app: a,
         index: &index,
@@ -208,6 +215,7 @@ pub(super) fn extract_app(i: &Inputs, a: &App, g: &mut Graph) {
     }
 }
 struct Context<'a> {
+    local: drift::Local,
     inputs: &'a Inputs,
     app: &'a App,
     index: &'a Index,
@@ -262,6 +270,23 @@ impl Context<'_> {
             return;
         }
         let body = rx!(r#"(?s)'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*""#).replace_all(&m.body, "");
+        if cl.base.contains("DatabaseAccessor") {
+            self.local.access(g, action, &body, &chain);
+        }
+        for cap in rx!(r"\b(\w+Dao)\s*\.\s*(\w+)\s*\(").captures_iter(&body) {
+            if let Some(dao) = self.local.daos.get(&cap[1]) {
+                self.walk(g, action, dao, &cap[2], chain.clone(), seen);
+            } else {
+                g.issue("unresolved_dao", &cap[1])
+            }
+        }
+        if body.contains("readCached:")
+            && body.contains("fetchFresh:")
+            && body.contains("_cache.get()")
+        {
+            g.nodes.get_mut(action).unwrap()["properties"]["cache"] =
+                json!({"memory":true,"read":"on-memory-miss","fresh":"independent"});
+        }
         for c in rx!(r"\b(?:(\w+)\s*\??\.\s*)?(\w+)\s*\(").captures_iter(&body) {
             let target = match c.get(1).map(|s| s.as_str()) {
                 None | Some("this") if cl.methods.contains_key(&c[2]) => class,
