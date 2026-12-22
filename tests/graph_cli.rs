@@ -316,3 +316,34 @@ fn graph_flutter() {
     assert_eq!(nodes.iter().filter(|n| n["type"] == "Action").count(), 2);
     assert_eq!(v["edges"].as_array().unwrap().len(), 4);
 }
+#[test]
+fn graph_flutter_receiver() {
+    let d = flutter();
+    let r = d.path();
+    let path = r.join("src/alpha/app.dart");
+    fs::write(
+        &path,
+        fs::read_to_string(&path)
+            .unwrap()
+            .replace("_bloc.add(const Reload());", "list.add(const Reload());"),
+    )
+    .unwrap();
+    let v = cli(r, &["callers", "operation:alpha:http:list"], 0);
+    assert!(!v.to_string().contains("Reload"));
+}
+#[test]
+fn graph_flutter_scope() {
+    let d = flutter();
+    let r = d.path();
+    let path = r.join("graph.toml");
+    fs::write(
+        &path,
+        fs::read_to_string(&path)
+            .unwrap()
+            .replace("files=['app.dart']", "files=[]\n[[applications]]\nrepo='alpha'\nkey='other'\nprovider='alpha'\ncontract='api.yaml'\nfiles=['app.dart']"),
+    )
+    .unwrap();
+    let v = cli(r, &["build"], 0);
+    assert!(!v.to_string().contains("screen:demo:"));
+    assert!(v.to_string().contains("screen:other:"));
+}
