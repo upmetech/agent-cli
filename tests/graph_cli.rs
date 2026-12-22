@@ -171,10 +171,15 @@ fn graph_manual() {
     fs::write(repo.join("x.go"), "one").unwrap();
     let source = format!("{:x}", Sha256::digest("one"));
     let mut profile = fs::read_to_string(r.join("graph.toml")).unwrap();
-    profile.push_str(&format!("\n[[calls]]\nfrom='operation:alpha:http:list'\ntarget='alpha'\nmethod='GET'\npath='/api/items/{{key}}'\nreason='confirmed'\nsources=[{{repo='alpha',file='x.go',line=1,hash='{source}'}}]"));
+    fs::write(repo.join("gen.yaml"), "clients: {self: client.yaml}").unwrap();
+    fs::copy(repo.join("api.yaml"), repo.join("client.yaml")).unwrap();
+    profile.push_str(&format!("\ngenerator='gen.yaml'\nclients={{self='alpha'}}\n[[calls]]\nfrom='operation:alpha:http:list'\ntarget='alpha'\nmethod='GET'\npath='/api/items/{{key}}'\nreason='confirmed'\nsources=[{{repo='alpha',file='x.go',line=1,hash='{source}'}}]"));
     fs::write(r.join("graph.toml"), profile).unwrap();
     let v = cli(r, &["callers", "operation:alpha:http:list"], 0);
     assert_eq!(v["edges"][0]["type"], "CALLS");
+    fs::write(repo.join("client.yaml"), "openapi: 3.0.0\npaths: {}").unwrap();
+    cli(r, &["build"], 1);
+    fs::copy(repo.join("api.yaml"), repo.join("client.yaml")).unwrap();
     fs::write(repo.join("x.go"), "two").unwrap();
     let v = cli(r, &["build"], 1);
     assert_eq!(v["diagnostics"][0]["code"], "stale");
@@ -222,6 +227,41 @@ fn graph_bad_binding() {
     )
     .unwrap();
     cli(r, &["build"], 2);
+}
+#[test]
+fn graph_preserves_foreign_database() {
+    let d = workspace();
+    let r = d.path();
+    let path = r.join(".agent/graph/graph.db");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let db = rusqlite::Connection::open(path).unwrap();
+    db.execute_batch("CREATE TABLE packets(digest TEXT PRIMARY KEY,body TEXT);INSERT INTO packets VALUES ('foreign','keep');").unwrap();
+    cli(r, &["build"], 2);
+    assert_eq!(
+        db.query_row("SELECT body FROM packets", [], |row| row
+            .get::<_, String>(0))
+            .unwrap(),
+        "keep"
+    );
+}
+#[test]
+fn graph_verify_edges() {
+    let d = workspace();
+    let r = d.path();
+    cli(r, &["build"], 0);
+    let db = rusqlite::Connection::open(r.join(".agent/graph/graph.db")).unwrap();
+    db.execute("DELETE FROM edges", []).unwrap();
+    assert_eq!(cli(r, &["verify"], 1)["matches"], false);
+}
+#[test]
+fn graph_external_reference() {
+    let d = workspace();
+    let r = d.path();
+    fs::write(r.join("src/alpha/api.yaml"),"openapi: 3.0.0\npaths: {/ping: {get: {responses: {'200': {$ref: 'https://host/spec?token=CANARY'}}}}}").unwrap();
+    let v = cli(r, &["build"], 1);
+    assert!(!v.to_string().contains("CANARY"));
+    let bytes = fs::read(r.join(".agent/graph/graph.db")).unwrap();
+    assert!(!String::from_utf8_lossy(&bytes).contains("CANARY"));
 }
 fn flutter() -> tempfile::TempDir {
     let d = workspace();
