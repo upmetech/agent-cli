@@ -3,6 +3,7 @@ mod extract;
 mod inputs;
 mod query;
 mod store;
+mod typeorm;
 mod visualize;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -86,6 +87,7 @@ struct Service {
     #[serde(default)]
     clients: Map<String, String>,
     generator: Option<String>,
+    typeorm: Option<typeorm::Config>,
 }
 #[derive(Deserialize, Debug)]
 #[serde(deny_unknown_fields)]

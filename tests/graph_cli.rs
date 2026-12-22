@@ -576,3 +576,101 @@ fn graph_visualize_ambiguous_screen() {
     );
     assert_eq!(result["nodes"].as_array().unwrap().len(), 4);
 }
+
+fn orm() -> tempfile::TempDir {
+    let dir = workspace();
+    let r = dir.path();
+    let cfg = r.join("graph.toml");
+    fs::write(&cfg,format!("{}\n[services.typeorm]\ndatabase='store'\nschema='public'\nnaming='default'\nfiles=['model.ts']\noperations=[]\n",fs::read_to_string(&cfg).unwrap())).unwrap();
+    fs::write(r.join("src/alpha/model.ts"),r#"
+import {Entity, PrimaryColumn, JoinColumn, ManyToOne, ManyToMany, JoinTable} from 'typeorm';
+@Entity()
+export class Item {
+ @PrimaryColumn() id: string;
+ @ManyToMany(() => Item)
+ @JoinTable({name:'item_link',joinColumn:{name:'left_id',referencedColumnName:'id'},inverseJoinColumn:{name:'right_id',referencedColumnName:'id'}})
+ related: Item[];
+}
+@Entity()
+export class ItemLink {
+ @PrimaryColumn({name:'left_id',type:'uuid'}) leftId: string;
+ @PrimaryColumn({name:'right_id',type:'uuid'}) rightId: string;
+ @ManyToOne(()=> Item)
+ @JoinColumn({name:'left_id'}) left: Item;
+ @ManyToOne(()=> Item)
+ @JoinColumn({name:'right_id'}) right: Item;
+}
+"#).unwrap();
+    dir
+}
+
+#[test]
+fn graph_typeorm_schema() {
+    let dir = orm();
+    let root = dir.path();
+    let key = "model:postgres:store:public:item_link";
+    let v = cli(root, &["show", key, "--view", "schema"], 0);
+    let model = v["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["id"] == key)
+        .unwrap();
+    assert_eq!(
+        model["properties"]["pk"],
+        serde_json::json!(["left_id", "right_id"])
+    );
+    let edges = v["edges"].as_array().unwrap();
+    assert_eq!(edges.len(), 1);
+    assert_eq!(edges[0]["type"], "REFERENCES");
+    assert_eq!(edges[0]["proofs"].as_array().unwrap().len(), 2);
+    let file = root.join("src/alpha/model.ts");
+    fs::write(
+        &file,
+        fs::read_to_string(&file)
+            .unwrap()
+            .replace("right_id", "other_id"),
+    )
+    .unwrap();
+    let changed = cli(root, &["build"], 0);
+    assert_ne!(changed["snapshotId"], v["snapshotId"]);
+    assert!(!changed.to_string().contains("right_id"));
+}
+#[test]
+fn graph_typeorm_conflict() {
+    let d = orm();
+    let path = d.path().join("src/alpha/model.ts");
+    fs::write(
+        &path,
+        fs::read_to_string(&path)
+            .unwrap()
+            .replacen("right_id", "unknown", 1),
+    )
+    .unwrap();
+    let v = cli(d.path(), &["build"], 1);
+    assert!(
+        v["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["code"] == "conflict")
+    );
+}
+#[test]
+fn graph_typeorm_default_join() {
+    let d = orm();
+    let path = d.path().join("src/alpha/model.ts");
+    let text = fs::read_to_string(&path)
+        .unwrap()
+        .replace("left_id", "leftId")
+        .replace("@JoinColumn({name:'leftId'})", "@JoinColumn()");
+    fs::write(&path, text).unwrap();
+    let v = cli(d.path(), &["build"], 0);
+    assert!(
+        v["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["type"] == "REFERENCES" && e["proofs"].as_array().unwrap().len() == 2)
+    );
+}

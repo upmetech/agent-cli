@@ -176,6 +176,11 @@ pub fn repo(i: &Inputs, k: &str) -> Graph {
             }
         }
     }
+    for service in i.profile.services.iter().filter(|s| s.repo == k) {
+        if let Some(cfg) = &service.typeorm {
+            typeorm::extract(i, service, cfg, &mut g);
+        }
+    }
     for app in i.profile.applications.iter().filter(|a| a.repo == k) {
         super::dart::extract_app(i, app, &mut g);
     }

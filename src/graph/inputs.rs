@@ -1,5 +1,5 @@
 use super::*;
-pub(super) const ANALYZER_VERSION: u32 = 5;
+pub(super) const ANALYZER_VERSION: u32 = 6;
 use crate::config::{self, Repo};
 use std::process::Command;
 #[derive(Deserialize)]
@@ -149,6 +149,17 @@ pub fn capture(root: &Path, a: &GraphArgs) -> Result<Inputs> {
         let paths = selected.entry(s.repo.clone()).or_default();
         paths.extend(s.contracts.clone());
         paths.extend(s.generator.clone());
+        if let Some(pg) = &s.typeorm {
+            ensure!(
+                config::name_ok(&pg.database)
+                    && config::name_ok(&pg.schema)
+                    && pg.naming == "default"
+                    && !pg.files.is_empty()
+                    && pg.files.iter().all(|f| f.ends_with(".ts")),
+                "invalid_profile"
+            );
+            paths.extend(pg.files.clone());
+        }
     }
     for service in &profile.services {
         ensure!(

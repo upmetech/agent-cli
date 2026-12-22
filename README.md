@@ -212,3 +212,25 @@ screens. `graph show MODEL_ID --view schema` reports declared fields and keys.
 Direct select/get, watch, insert, upsert, write and delete operations are
 classified from source. No database or emulator is opened. Generated queries,
 dynamic dispatch and arbitrary raw SQL are outside the current analysis.
+
+### TypeORM metadata
+
+Add an optional block to a service in graph.toml. Include only local TypeScript
+files that belong to this service. The database key names a logical database.
+
+```toml
+[services.typeorm]
+database = "store"
+schema = "public"
+naming = "default"
+files = ["src/Item.ts", "src/ItemLink.ts"]
+operations = []
+```
+
+Use `graph show model:postgres:store:public:item_link --view schema`.
+A model describes the mapping declared by TypeORM. Each REFERENCES proof
+records a join column, its property and target column. Only named imports,
+literal options and selected source files are in scope. Include the explicit
+entity for a join table and its primary key. This does not inspect a live
+database or apply migrations. Keep the default naming strategy only when
+the application uses it.
