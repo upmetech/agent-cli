@@ -101,24 +101,26 @@ impl<'a> Class<'a> {
         if self.file == other.file {
             return true;
         }
-        let Some(path) = self.imports.get(name).filter(|p| p.starts_with('.')) else {
-            return false;
-        };
+        self.import_file(name)
+            .is_some_and(|p| p == Path::new(other.file))
+    }
+    fn import_file(&self, name: &str) -> Option<PathBuf> {
+        let path = self.imports.get(name).filter(|p| p.starts_with('.'))?;
         let mut full = PathBuf::from(self.file);
         full.pop();
         for part in Path::new(path).components() {
             match part {
                 std::path::Component::ParentDir => {
                     if !full.pop() {
-                        return false;
+                        return None;
                     }
                 }
                 std::path::Component::Normal(p) => full.push(p),
                 std::path::Component::CurDir => (),
-                _ => return false,
+                _ => return None,
             }
         }
-        full.with_extension("ts") == Path::new(other.file)
+        Some(full.with_extension("ts"))
     }
 }
 struct Index<'a> {
@@ -126,6 +128,7 @@ struct Index<'a> {
     service: &'a Service,
     cfg: &'a Config,
     classes: Map<&'a str, Class<'a>>,
+    managers: Map<(&'a str, &'a str), usize>,
     models: Map<&'a str, String>,
 }
 impl Index<'_> {
@@ -165,9 +168,11 @@ pub(super) fn extract(i: &Inputs, s: &Service, cfg: &Config, g: &mut Graph) {
         service: s,
         cfg,
         classes: Map::new(),
+        managers: Map::new(),
         models: Map::new(),
     };
     let mut conflicts = Set::new();
+    let mut wrappers = vec![];
     for (file, text, tree) in &trees {
         let root = Ts {
             node: tree.root_node(),
@@ -195,6 +200,50 @@ pub(super) fn extract(i: &Inputs, s: &Service, cfg: &Config, g: &mut Graph) {
         }
         for n in root.children() {
             let decl = n.field("declaration").unwrap_or(n);
+            if n.kind() == "export_statement" && decl.kind() == "lexical_declaration" {
+                for var in decl.children() {
+                    let name = var.get("name");
+                    if name == "AppDataSource"
+                        && imports.get("DataSource") == Some(&"typeorm")
+                        && (var.get("type").trim_start_matches(':').trim() == "DataSource"
+                            || var.field("value").is_some_and(|v| {
+                                v.kind() == "new_expression" && v.get("constructor") == "DataSource"
+                            }))
+                    {
+                        idx.managers.insert((file, name), var.line());
+                    }
+                    if name == "withReadEm"
+                        && let Some(func) = var.field("value")
+                        && let Some(body) =
+                            func.field("body").filter(|n| n.kind() == "call_expression")
+                    {
+                        let param = func.field("parameter").or_else(|| {
+                            func.field("parameters")?
+                                .children()
+                                .first()?
+                                .field("pattern")
+                        });
+                        if param.is_some_and(|p| p.raw() == body.get("function"))
+                            && body
+                                .args()
+                                .first()
+                                .is_some_and(|a| a.raw() == "AppDataSource.manager")
+                        {
+                            let module = Class {
+                                file,
+                                decl,
+                                imports: imports.clone(),
+                            };
+                            let provider = if imports.contains_key("AppDataSource") {
+                                module.import_file("AppDataSource")
+                            } else {
+                                Some(PathBuf::from(file))
+                            };
+                            wrappers.push((*file, var.line(), provider));
+                        }
+                    }
+                }
+            }
             if decl.kind() != "class_declaration" {
                 continue;
             }
@@ -215,13 +264,22 @@ pub(super) fn extract(i: &Inputs, s: &Service, cfg: &Config, g: &mut Graph) {
             }
         }
     }
+    for (file, line, provider) in wrappers {
+        if provider
+            .as_deref()
+            .and_then(Path::to_str)
+            .is_some_and(|f| idx.managers.contains_key(&(f, "AppDataSource")))
+        {
+            idx.managers.insert((file, "withReadEm"), line);
+        }
+    }
     for k in conflicts {
         idx.classes.remove(k);
         g.issue("ambiguous_class", k);
     }
     schema::build(&mut idx, g);
-    if !cfg.operations.is_empty() {
-        g.issue("unsupported_operations", &s.key);
-    }
+    operations::build(&idx, g);
 }
 mod schema;
+
+mod operations;

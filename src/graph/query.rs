@@ -28,12 +28,21 @@ pub fn response(a: &GraphArgs, i: &Inputs, g: Graph) -> Result<(Value, u8)> {
             let data = a.view.as_deref() == Some("data");
             let mut frontier = Set::from([id.clone()]);
             nodes.insert(id.clone());
-            for _ in 0..a.depth {
+            let waterfall = matches!(a.command, Cmd::Visualize { .. });
+            let depth = if waterfall { 3 } else { a.depth };
+            for level in 0..depth {
                 let mut next = Set::new();
                 for (key, e) in &g.edges {
                     let k = e["type"].as_str().unwrap();
                     let f = e["from"].as_str().unwrap();
                     let t = e["to"].as_str().unwrap();
+                    if (waterfall
+                        && level == 2
+                        && !(f.starts_with("operation:") && matches!(k, "READS" | "WRITES")))
+                        || (k == "REFERENCES" && a.view.as_deref() != Some("schema"))
+                    {
+                        continue;
+                    }
                     let dest = if data {
                         if !matches!(k, "CONTAINS" | "READS" | "WRITES" | "WATCHES") {
                             continue;

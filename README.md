@@ -182,8 +182,8 @@ directory. Reload the page after rerunning the command.
 
 Choose an action and expand rows for source locations, API contracts and
 local table columns. Bars show depth along shared evidence paths. They
-carry no runtime timing or execution order. The scope matches the default
-two-hop screen query and its 100-node cap. An action without resolved edges
+carry no runtime timing or execution order. The scope includes two hops from the screen,
+then recorded database accesses from called operations, with a 100-node cap. An action without resolved edges
 may still make calls. Project diagnostics can include unrelated screens.
 
 Exit 1 still produces a page for partial coverage. Exit 2 leaves any
@@ -234,3 +234,23 @@ literal options and selected source files are in scope. Include the explicit
 entity for a join table and its primary key. This does not inspect a live
 database or apply migrations. Keep the default naming strategy only when
 the application uses it.
+
+Set `operations = ["ItemController.load"]` to follow selected OpenAPI
+operations into the corresponding routing-controllers methods. Include
+controllers, constructor-injected services, entity classes and the database
+wrapper sources in `files`. Use `graph callers MODEL_ID --depth 3` for screens,
+or `graph visualize --screen ItemScreen` for a forward view.
+
+The analyzer follows a bounded subset of TypeScript. It recognizes relative
+named imports, direct calls, callbacks through exported withReadEm and
+AppDataSource.transaction, typed EntityManager parameters, literal findOne
+relations, count, save, and inline query builders ending in getMany with
+explicit selected joins. The decorator route matches the contract route
+before its server prefix. Each proof describes a possible source path.
+The local schema view includes REFERENCES. Ordinary traversal stops at a
+model instead of inferring reads from its foreign keys.
+
+The analysis cannot establish runtime coverage. Dynamic dispatch, code
+outside the selection, ambient middleware, raw SQL, implicit cascades and
+arbitrary wrapper or callback patterns can hide effects. Inspect diagnostics
+and source locations before drawing conclusions about writes.

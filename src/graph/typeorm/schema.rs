@@ -22,6 +22,7 @@ fn options(n: Ts<'_>) -> Option<Ts<'_>> {
     n.args().into_iter().find(|a| a.kind() == "object")
 }
 pub(super) fn build(idx: &mut Index, g: &mut Graph) {
+    let mut joins = vec![];
     let db = id("database", &["postgres", &idx.cfg.database]);
     g.node(
         &db,
@@ -126,7 +127,9 @@ pub(super) fn build(idx: &mut Index, g: &mut Graph) {
                     g.issue("missing_join_model", &join_key);
                     continue;
                 };
-                if pk.len() != 2
+                joins.push((join, join_key.clone(), key, to));
+                if cols[0] == cols[1]
+                    || pk.len() != 2
                     || !cols
                         .iter()
                         .all(|c| c.is_some_and(|s| pk.contains(&json!(s))))
@@ -186,6 +189,40 @@ pub(super) fn build(idx: &mut Index, g: &mut Graph) {
             };
             let source = idx.evidence(g, class.file, n);
             g.edge(key,"REFERENCES",to,json!({"origin":"typeorm","column":column,"targetColumn":referenced,"property":n.get("name"),"source":source}));
+        }
+    }
+
+    // Reconcile both sides after all owning relations have been indexed.
+    for (join, table, left, right) in joins {
+        for (option, dest) in [("joinColumn", left), ("inverseJoinColumn", right)] {
+            let col = join.prop(option);
+            let name = col.and_then(|v| v.string("name"));
+            let property = col.and_then(|v| v.string("referencedColumnName"));
+            let target = &g.nodes[dest]["properties"];
+            let column = match property {
+                Some(prop) => target["columns"]
+                    .as_array()
+                    .and_then(|cs| cs.iter().find(|c| c["property"] == prop))
+                    .and_then(|c| c["name"].as_str()),
+                None => target["pk"]
+                    .as_array()
+                    .filter(|a| a.len() == 1)
+                    .and_then(|a| a[0].as_str()),
+            };
+            let edge = id("REFERENCES", &[&table, dest]);
+            if column.is_none()
+                || !g
+                    .edges
+                    .get(&edge)
+                    .and_then(|e| e["proofs"].as_array())
+                    .is_some_and(|ps| {
+                        ps.iter().any(|p| {
+                            p["column"].as_str() == name && p["targetColumn"].as_str() == column
+                        })
+                    })
+            {
+                g.issue("conflict", &table);
+            }
         }
     }
 }
