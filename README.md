@@ -170,3 +170,14 @@ local working files, including uncommitted changes. A full result covers
 only supported constructs in the selected files. Exit 0 means success,
 1 means partial, truncated, stale, missing status or verification mismatch,
 2 means invalid input or failure. Use `--json` for machine-readable evidence.
+
+### Flutter client paths
+
+Each `[[applications]]` block declares key, repo, provider (a service key),
+contract (client OpenAPI JSON/YAML) and files (explicit Dart paths including
+routes, screen, BLoC, repository, provider and generated Chopper class).
+A screen can have multiple routes. Use `show SCREEN_ID` for actions and
+`callers OPERATION_ID` for the reverse path. The Dart adapter follows
+named handlers, typed fields, direct method calls and Chopper annotations
+in the listed files. It does not evaluate arbitrary Dart expressions or
+guarantee that a branch executes. Duplicate class names are ambiguous.

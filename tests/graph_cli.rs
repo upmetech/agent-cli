@@ -223,3 +223,56 @@ fn graph_bad_binding() {
     .unwrap();
     cli(r, &["build"], 2);
 }
+fn flutter() -> tempfile::TempDir {
+    let d = workspace();
+    let r = d.path();
+    let repo = r.join("src/alpha");
+    let mut cfg = fs::read_to_string(r.join("graph.toml")).unwrap();
+    cfg.push_str("\n[[applications]]\nrepo='alpha'\nkey='demo'\ncontract='api.yaml'\nprovider='alpha'\nfiles=['app.dart']");
+    fs::write(r.join("graph.toml"), cfg).unwrap();
+    fs::write(repo.join("app.dart"),r#"
+final routes = [GoRoute(path:'/start',builder:(_,s)=>const ItemScreen()),GoRoute(path:'/detail', builder:(_,s)=>const ItemScreen())];
+class ItemScreen extends StatefulWidget {}
+class _State extends State<ItemScreen> {
+ late final ItemBloc _bloc;
+ void initState(){_bloc=ItemBloc()..add(const Opened());}
+ void refresh(){_bloc.add(const Reload());}
+}
+class ItemBloc extends Bloc<ItemEvent,ItemState>{
+ final ItemRepository _repo;
+ ItemBloc(){on<Opened>(_load);on<Reload>(_load);}
+ void _load(){_repo.fetch();}
+}
+class ItemRepository{
+ final Client _api;
+ void fetch(){_api.loadItem();}
+ void unrelated(){_api.other();}
+}
+class Client {
+ void loadItem()=>_loadItem();
+ @GET(path:'/items/{key}')
+ void _loadItem();
+ @POST(path:'/items')
+ void other();
+}
+"#).unwrap();
+    d
+}
+#[test]
+fn graph_flutter() {
+    let d = flutter();
+    let r = d.path();
+    let v = cli(r, &["callers", "operation:alpha:http:list"], 0);
+    let nodes = v["nodes"].as_array().unwrap();
+    let screens = nodes
+        .iter()
+        .filter(|n| n["type"] == "Screen")
+        .collect::<Vec<_>>();
+    assert_eq!(screens.len(), 1, "{v}");
+    assert_eq!(
+        screens[0]["properties"]["routes"].as_array().unwrap().len(),
+        2
+    );
+    assert_eq!(nodes.iter().filter(|n| n["type"] == "Action").count(), 2);
+    assert_eq!(v["edges"].as_array().unwrap().len(), 4);
+}

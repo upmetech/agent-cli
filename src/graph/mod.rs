@@ -1,3 +1,4 @@
+mod dart;
 mod extract;
 mod inputs;
 mod query;

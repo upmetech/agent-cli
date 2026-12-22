@@ -25,3 +25,5 @@ serde_path_to_error = "0.1"
 base64 = "0.22"
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 serde_yaml = "0.9.34"
+tree-sitter = "0.27.3"
+tree-sitter-dart = "0.3.0"
