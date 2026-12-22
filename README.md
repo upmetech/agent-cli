@@ -181,3 +181,13 @@ A screen can have multiple routes. Use `show SCREEN_ID` for actions and
 named handlers, typed fields, direct method calls and Chopper annotations
 in the listed files. It does not evaluate arbitrary Dart expressions or
 guarantee that a branch executes. Duplicate class names are ambiguous.
+
+### Local data
+
+In `[databases]`, map an application key to a Drift database class. Include
+the registration, Table declarations and DAO source files in the application's
+file list. `graph show MODEL_ID --view data` follows actions back to their
+screens. `graph show MODEL_ID --view schema` reports declared fields and keys.
+Direct select/get, watch, insert, upsert, write and delete operations are
+classified from source. No database or emulator is opened. Generated queries,
+dynamic dispatch and arbitrary raw SQL are outside the current analysis.

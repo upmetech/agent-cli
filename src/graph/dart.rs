@@ -6,11 +6,38 @@ macro_rules! rx {
         &*R
     }};
 }
+// Retain byte offsets and line locations while excluding comments and strings
+// from dispatch and method-call matching. Annotations still need their paths.
+fn code_only(node: tree_sitter::Node, raw: &str) -> String {
+    let mut bytes = raw.as_bytes()[node.byte_range()].to_vec();
+    let mut pending = vec![node];
+    while let Some(n) = pending.pop() {
+        if matches!(
+            n.kind(),
+            "comment" | "documentation_comment" | "string_literal"
+        ) {
+            for b in
+                &mut bytes[n.start_byte() - node.start_byte()..n.end_byte() - node.start_byte()]
+            {
+                if *b != b'\n' {
+                    *b = b' '
+                }
+            }
+        } else {
+            let mut cursor = n.walk();
+            pending.extend(n.named_children(&mut cursor));
+        }
+    }
+    String::from_utf8(bytes).expect("whole Dart syntax ranges")
+}
 struct Member {
+    code: String,
     body: String,
     line: usize,
 }
+mod drift;
 struct Class {
+    members: Vec<String>,
     file: String,
     line: usize,
     base: String,
@@ -50,6 +77,7 @@ fn index(files: &Map<String, String>, g: &mut Graph) -> Index {
             };
             let name = &raw[name.byte_range()];
             let mut cl = Class {
+                members: vec![],
                 file: file.clone(),
                 line: node.start_position().row + 1,
                 base: raw[node.start_byte()..body.start_byte()].to_string(),
@@ -64,6 +92,9 @@ fn index(files: &Map<String, String>, g: &mut Graph) -> Index {
             {
                 let text =
                     rx!(r"(?m)//[^\n]*|(?s:/\*.*?\*/)").replace_all(&raw[m.byte_range()], "");
+                if cl.base.contains("extends Table") {
+                    cl.members.push(text.to_string());
+                }
                 if let Some(cap) =
                     rx!(r"^(?:late\s+)?(?:final\s+)?(\w+)\??\s+(\w+)\s*;").captures(&text)
                 {
@@ -84,6 +115,7 @@ fn index(files: &Map<String, String>, g: &mut Graph) -> Index {
                     method.into(),
                     Member {
                         body: text.to_string(),
+                        code: code_only(m, raw),
                         line: m.start_position().row + 1,
                     },
                 );
@@ -140,6 +172,7 @@ pub(super) fn extract_app(i: &Inputs, a: &App, g: &mut Graph) {
     };
     let api = extract::routes(raw, &a.contract, files, g);
     let ctx = Context {
+        local: drift::schema(i, a, &index, g),
         inputs: i,
         app: a,
         index: &index,
@@ -161,9 +194,9 @@ pub(super) fn extract_app(i: &Inputs, a: &App, g: &mut Graph) {
             json!({"class":screen,"routes":routes(&scoped,screen),"source":src}),
         );
         for (method, m) in &cl.methods {
-            for event in rx!(r"\badd\s*\(\s*(?:const\s+)?(\w+)\s*\(").captures_iter(&m.body) {
+            for event in rx!(r"\badd\s*\(\s*(?:const\s+)?(\w+)\s*\(").captures_iter(&m.code) {
                 let name = &event[1];
-                let prefix = &m.body[..event.get(0).unwrap().start()];
+                let prefix = &m.code[..event.get(0).unwrap().start()];
                 let receiver = if let Some(cascade) = prefix.trim_end().strip_suffix("..") {
                     rx!(r"(?s)(\w+)\s*\([^;]*\)\s*$")
                         .captures(cascade.rsplit([';', '=', '{']).next().unwrap())
@@ -211,7 +244,7 @@ pub(super) fn extract_app(i: &Inputs, a: &App, g: &mut Graph) {
                     g.issue("unresolved_handler", &action)
                 }
             }
-            for cap in rx!(r"\b(\w+Cubit)\s*\([^()]*\)\.\.(\w+)\(").captures_iter(&m.body) {
+            for cap in rx!(r"\b(\w+Cubit)\s*\([^()]*\)\.\.(\w+)\(").captures_iter(&m.code) {
                 let action = id(
                     "action",
                     &[&a.key, &widget.file, screen, method, &cap[1], &cap[2]],
@@ -225,6 +258,7 @@ pub(super) fn extract_app(i: &Inputs, a: &App, g: &mut Graph) {
     }
 }
 struct Context<'a> {
+    local: drift::Local,
     inputs: &'a Inputs,
     app: &'a App,
     index: &'a Index,
@@ -278,8 +312,34 @@ impl Context<'_> {
             }
             return;
         }
-        let body = rx!(r#"(?s)'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*""#).replace_all(&m.body, "");
-        for c in rx!(r"\b(?:(\w+)\s*\??\.\s*)?(\w+)\s*\(").captures_iter(&body) {
+        let body = &m.code;
+        if cl.base.contains("DatabaseAccessor") {
+            self.local.access(g, action, body, &chain);
+        }
+        let mut receivers = cl.fields.clone();
+        for alias in rx!(r"\bfinal\s+(\w+)\s*=\s*(\w+)\s*;").captures_iter(body) {
+            if let Some(ty) = cl.fields.get(&alias[2]) {
+                receivers.insert(alias[1].into(), ty.clone());
+            }
+        }
+        for cap in rx!(r"\b(\w+)\s*\.\s*(\w+Dao)\s*\.\s*(\w+)\s*\(").captures_iter(body) {
+            if let Some(dao) = self.local.daos.get(&cap[2])
+                && let Some(db) = self.inputs.profile.databases.get(&self.app.key)
+                && receivers.get(&cap[1]) == Some(db)
+            {
+                self.walk(g, action, dao, &cap[3], chain.clone(), seen);
+            } else {
+                g.issue("unresolved_dao", &cap[2])
+            }
+        }
+        if body.contains("readCached:")
+            && body.contains("fetchFresh:")
+            && body.contains("_cache.get()")
+        {
+            g.nodes.get_mut(action).unwrap()["properties"]["cache"] =
+                json!({"memory":true,"read":"on-memory-miss","fresh":"independent"});
+        }
+        for c in rx!(r"\b(?:(\w+)\s*\??\.\s*)?(\w+)\s*\(").captures_iter(body) {
             let target = match c.get(1).map(|s| s.as_str()) {
                 None | Some("this") if cl.methods.contains_key(&c[2]) => class,
                 Some(receiver) if cl.fields.contains_key(receiver) => &cl.fields[receiver],
