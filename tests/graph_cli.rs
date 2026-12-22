@@ -740,6 +740,7 @@ class Service{
     let changed = cli(root, &["show", get, "--depth", "1"], 0);
     assert!(!changed["edges"].to_string().contains("rightId"));
     for invalid in [
+        format!("import {{Item}} from './other';\n{src}"),
         src.replace("related:true", "missing:true"),
         src.replace("@Get('/me')", "@Get('/moved')"),
         src.replace("this.find(em)", "this.read()"),

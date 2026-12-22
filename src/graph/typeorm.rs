@@ -179,6 +179,7 @@ pub(super) fn extract(i: &Inputs, s: &Service, cfg: &Config, g: &mut Graph) {
             text,
         };
         let mut imports = Map::new();
+        let mut ambiguous = Set::new();
         for n in root
             .children()
             .into_iter()
@@ -192,11 +193,16 @@ pub(super) fn extract(i: &Inputs, s: &Service, cfg: &Config, g: &mut Graph) {
                     .flat_map(Ts::children)
                     .filter(|n| n.kind() == "import_specifier")
                 {
-                    if item.field("alias").is_none() {
-                        imports.insert(item.get("name"), module);
+                    let name = item.field("alias").map_or(item.get("name"), Ts::raw);
+                    if item.field("alias").is_some() || imports.insert(name, module).is_some() {
+                        ambiguous.insert(name);
                     }
                 }
             }
+        }
+        // Unsupported aliases and collisions must not resolve by import order.
+        for name in ambiguous {
+            imports.remove(name);
         }
         for n in root.children() {
             let decl = n.field("declaration").unwrap_or(n);
