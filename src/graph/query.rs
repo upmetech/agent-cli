@@ -4,7 +4,23 @@ pub fn response(a: &GraphArgs, i: &Inputs, g: Graph) -> Result<(Value, u8)> {
     let mut edges = Map::new();
     let mut truncated = false;
     let mut start = None;
-    match &a.command {
+    let resolved;
+    let command = if let Cmd::Visualize { screen } = &a.command {
+        ensure!(
+            a.view.is_none() && a.depth == 2,
+            "visualize requires the default view and depth"
+        );
+        let mut matches = g.nodes.iter().filter(|(key, n)| {
+            n["type"] == "Screen" && (*key == screen || n["properties"]["class"] == *screen)
+        });
+        let (key, _) = matches.next().context("unknown_id")?;
+        ensure!(matches.next().is_none(), "ambiguous_screen");
+        resolved = Cmd::Show { id: key.clone() };
+        &resolved
+    } else {
+        &a.command
+    };
+    match command {
         Cmd::Show { id } | Cmd::Callers { id } => {
             ensure!(g.nodes.contains_key(id), "unknown_id");
             start = Some(id);

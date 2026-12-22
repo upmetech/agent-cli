@@ -171,6 +171,27 @@ only supported constructs in the selected files. Exit 0 means success,
 1 means partial, truncated, stale, missing status or verification mismatch,
 2 means invalid input or failure. Use `--json` for machine-readable evidence.
 
+### Offline screen waterfall
+
+Run `agent-cli graph visualize --screen ItemScreen` with the same registry,
+config and checkout options as a graph build. Pass an exact class name or
+a full screen ID from the build if multiple apps use the same name.
+Open the printed path in a browser. Each run refreshes the index and
+atomically replaces that screen's HTML in the private `.agent/graph/`
+directory. Reload the page after rerunning the command.
+
+Choose an action and expand rows for source locations, API contracts and
+local table columns. Bars show depth along shared evidence paths. They
+carry no runtime timing or execution order. The scope matches the default
+two-hop screen query and its 100-node cap. An action without resolved edges
+may still make calls. Project diagnostics can include unrelated screens.
+
+Exit 1 still produces a page for partial coverage. Exit 2 leaves any
+previous page unchanged. With `--json`, stdout carries the graph response
+and stderr carries the path. Keep these files private. They contain local
+paths relative to repositories, revisions, schema and diagnostic details.
+The viewer runs offline using inline JavaScript and needs no server.
+
 ### Flutter client paths
 
 Each `[[applications]]` block declares key, repo, provider (a service key),

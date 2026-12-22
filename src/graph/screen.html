@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Agent CLI · Граф экрана</title>
+<script type="application/json" id="graph">GRAPH_PAYLOAD</script>
+<style>
+*{box-sizing:border-box}
+body{margin:0 auto;padding:32px 4%;max-width:1370px;background:#f5f7fa;color:#192f45;font:14px/1.5 system-ui,sans-serif;overflow-wrap:anywhere}
+header,section,footer{margin-bottom:20px}
+header small{font-weight:650;letter-spacing:.11em;color:#14658b}
+h1{font-size:clamp(22px,3vw,34px);line-height:1.2;margin:8px 0}
+#meta,footer,small{color:#516579}
+section{background:white;border:1px solid #d6dee6;border-radius:10px;overflow:hidden}
+label{display:block;padding:16px;font-weight:600}
+select{display:block;margin-top:6px;max-width:100%;padding:9px;font:inherit;color:inherit;background:white;border:1px solid #aebdcb;border-radius:6px}
+.axis,summary{display:grid;grid-template-columns:45% 55%;align-items:stretch}
+.axis{background:#edf2f7;font-size:13px;font-weight:600}
+.axis>span,.label{padding:10px 14px}
+.scale,.track{display:grid;grid-template-columns:repeat(var(--n),1fr);align-items:center;text-align:center;background:linear-gradient(to right,#dee6ed 1px,transparent 1px) 0 0/calc(100% / var(--n)) 100%}
+details{border-top:1px solid #e4e9ef}
+summary{cursor:pointer;list-style:none}
+summary::-webkit-details-marker{display:none}
+summary:hover,details[open] summary{background:#eff7fd}
+summary:focus-visible{outline:2px solid #1678b6;outline-offset:-2px}
+.label{padding-left:calc(12px + min(var(--depth),9) * 13px);border-left:4px solid var(--color)}
+.label:before{content:'›';font-weight:bold;display:inline-block;width:15px}
+details[open] .label:before{transform:rotate(90deg)}
+.label small{display:block;margin-left:15px;font-size:12px}
+.bar{background:var(--color);height:14px;border-radius:3px;grid-column:calc(var(--depth) + 1)/var(--end);margin:0 3px}
+.info{padding:10px 22px;background:#f8fafc;font:13px/1.7 ui-monospace,monospace}
+#warning{color:#845000}
+footer details{margin-top:8px}
+footer summary{display:list-item}
+@media(max-width:720px){
+ body{padding:16px 10px}
+ .axis,summary{grid-template-columns:100%}
+ .scale,.track{min-height:22px}
+ .label{padding:6px 6px 0 calc(6px + min(var(--depth),8) * 7px)}
+ .bar{height:9px}
+}
+</style>
+<body>
+<header>
+<small>AGENT CLI &nbsp; / &nbsp; ГРАФ ЭКРАНА</small>
+<h1 id="name"></h1>
+<div id="meta"></div>
+<div id="warning"></div>
+</header>
+<section>
+<label>Действие экрана<select id="action"></select></label>
+<div class="axis"><span>Глубина по исходникам · без замеров времени</span><div class="scale"></div></div>
+<div id="trace" aria-live="polite"></div>
+</section>
+<footer></footer>
+<script>
+'use strict';
+const $ = selector => document.querySelector(selector);
+const graph = JSON.parse($('#graph').textContent);
+const nodes = new Map(graph.nodes.map(n => [n.id, n.properties]));
+const screenNode = nodes.get(graph.start);
+const select = $('#action');
+const outgoing = id => graph.edges.filter(edge => edge.from === id);
+const actions = outgoing(graph.start).filter(edge => edge.type === 'CONTAINS');
+const colors = {screen:'#2574ba', action:'#7359bb', source:'#5087a4',
+                CALLS:'#ce6915', READS:'#108570', WRITES:'#108570', WATCHES:'#108570'};
+function add(parent,tag,text='',cls='') {
+    const node = document.createElement(tag);
+    node.className = cls;
+    node.textContent = text;
+    parent.append(node);
+    return node;
+}
+function source(id) {
+    const s = graph.evidence[id];
+    return s ? s.repo+'/'+s.file+':'+s.line+' · '+s.revision.slice(0,9)+(s.dirty?' · изменён':'') : id;
+}
+function branch(kind,title,subtitle,info) {
+    return {kind,title,subtitle,info,children:new Map()};
+}
+// Ordered evidence is a static path. Merge only identical prefixes within an action.
+function extend(parent,edge,proof,index) {
+    const target = nodes.get(edge.to);
+    for(const id of proof.sources || []) {
+        const s = graph.evidence[id];
+        if(!s) continue;
+        if(!parent.children.has(id)) {
+            parent.children.set(id,branch('source',s.file.split('/').pop()+':'+s.line,
+                s.repo,[source(id),s.digest]));
+        }
+        parent = parent.children.get(id);
+    }
+    const api = edge.type === 'CALLS';
+    const title = api ? target.method+' '+target.path : target.class;
+    const subtitle = [edge.type, target.service, proof.access].filter(Boolean).join(' · ');
+    const info = [target.name, ...(target.refs || []), ...[proof.provider || target.source].filter(Boolean).map(source)];
+    for(const col of target.columns || []) {
+        info.push([col.name,col.type,target.pk?.includes(col.name)?'PK':'',col.nullable?'nullable':''].filter(Boolean).join(' · '));
+    }
+    parent.children.set(edge.id+'#'+index,branch(edge.type,title,subtitle,info));
+}
+function flatten(node,depth,list) {
+    node.depth = depth;
+    list.push(node);
+    node.end = depth+2;
+    for(const child of node.children.values()) {
+        flatten(child,depth+1,list);
+        node.end = Math.max(node.end,child.end);
+    }
+}
+function draw() {
+    const root = branch('screen',screenNode.class,'Flutter',[source(screenNode.source),graph.start]);
+    const entry = actions.find(e => e.to === select.value);
+    if(entry) {
+        const a = nodes.get(entry.to);
+        const links = outgoing(entry.to);
+        const desc = links.length ? a.trigger : a.trigger+' · дальнейших связей в выборке нет';
+        const info = entry.proofs.map(p => source(p.source));
+        if(a.cache?.read === 'on-memory-miss') info.push('Чтение из локальной базы при промахе в памяти');
+        if(a.cache?.fresh === 'independent') info.push('Запрос свежих данных не зависит от кеша');
+        const action = branch('action',a.event || entry.to.split(':').slice(-2).join('.'),desc,info);
+        root.children.set(entry.to,action);
+        for(const edge of links) edge.proofs.forEach((p,i) => extend(action,edge,p,i));
+    }
+    const list = [];
+    flatten(root,0,list);
+    const count = root.end-1;
+    $('section').style.setProperty('--n',count);
+    $('.scale').replaceChildren();
+    for(let i=1;i<=count;i++) add($('.scale'),'span',i===1 || i===count || count<=14 ? i : '');
+    $('#trace').replaceChildren();
+    for(const row of list) {
+        const details = add($('#trace'),'details');
+        details.style.setProperty('--depth',row.depth);
+        details.style.setProperty('--end',row.end);
+        details.style.setProperty('--color',colors[row.kind] || colors.source);
+        const summary = add(details,'summary');
+        const label = add(summary,'div',row.title,'label');
+        add(label,'small',row.subtitle);
+        add(add(summary,'div','','track'),'div','','bar');
+        const info = add(details,'div','','info');
+        for(const line of row.info.filter(Boolean)) add(info,'div',line);
+    }
+}
+$('#name').textContent = screenNode.class;
+document.title = screenNode.class+' · Agent CLI';
+$('#meta').textContent = [...(screenNode.routes || []),'Действий в графе — '+actions.length].join(' · ');
+if(graph.completeness === 'partial') $('#warning').textContent =
+    'Частичное покрытие графа'+(graph.truncated?' · достигнут лимит узлов':'');
+for(const edge of actions) {
+    const a = nodes.get(edge.to);
+    const name = a.event || edge.to.split(':').slice(-2).join('.');
+    const label = a.trigger+' → '+name+(outgoing(edge.to).length?'':' · нет связей в выборке');
+    select.add(new Option(label,edge.to));
+}
+const initial = actions.find(e => nodes.get(e.to).trigger === 'initState' && outgoing(e.to).length)
+             || actions.find(e => outgoing(e.to).length);
+if(initial) select.value = initial.to;
+if(!actions.length) {
+    select.add(new Option('Действия не обнаружены',''));
+    select.disabled = true;
+}
+select.onchange = draw;
+add($('footer'),'div','Снимок · '+graph.snapshotId);
+if(graph.diagnostics.length) {
+    const details = add($('footer'),'details');
+    add(details,'summary','Диагностика проекта · '+graph.diagnostics.length);
+    for(const d of graph.diagnostics) add(details,'div',d.code+' · '+d.item);
+}
+draw();
+</script>
+</body>
+</html>

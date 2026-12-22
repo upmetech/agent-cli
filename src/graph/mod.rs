@@ -3,6 +3,7 @@ mod extract;
 mod inputs;
 mod query;
 mod store;
+mod visualize;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -51,9 +52,19 @@ pub struct GraphArgs {
 #[derive(clap::Subcommand)]
 enum Cmd {
     Build,
+    /// Write an offline screen waterfall and print its path.
+    Visualize {
+        /// Exact screen class or full screen ID.
+        #[arg(long)]
+        screen: String,
+    },
     Status,
-    Show { id: String },
-    Callers { id: String },
+    Show {
+        id: String,
+    },
+    Callers {
+        id: String,
+    },
     Coverage,
     Verify,
 }
@@ -153,6 +164,14 @@ pub fn run(args: GraphArgs) -> Result<u8> {
         for _ in 0..2 {
             let inputs = inputs::capture(&root, &args)?;
             if let Some((v, code)) = store::execute(&root, &args, &inputs)? {
+                if matches!(args.command, Cmd::Visualize { .. }) {
+                    let path = visualize::write(&root, &v)?;
+                    if !args.json {
+                        println!("{}", path.display());
+                        return Ok(code);
+                    }
+                    eprintln!("{}", path.display());
+                }
                 if args.json {
                     println!("{v}")
                 } else {
@@ -167,9 +186,10 @@ pub fn run(args: GraphArgs) -> Result<u8> {
         Err(e) if args.json => {
             let msg = e.to_string();
             let code = match msg.as_str() {
-                "baseline_missing" | "inputs_changed" | "unknown_id" | "busy"
-                | "registry_mismatch" | "invalid_origin" | "invalid_path" | "invalid_profile"
-                | "invalid_checkout" | "invalid_registry" | "invalid_snapshot" => msg.as_str(),
+                "ambiguous_screen" | "baseline_missing" | "inputs_changed" | "unknown_id"
+                | "busy" | "registry_mismatch" | "invalid_origin" | "invalid_path"
+                | "invalid_profile" | "invalid_checkout" | "invalid_registry"
+                | "invalid_snapshot" => msg.as_str(),
                 _ => "graph_error",
             };
             println!("{}", json!({"schemaVersion":"graph.v1","error":code}));
