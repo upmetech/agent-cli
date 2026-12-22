@@ -18,6 +18,7 @@ pub fn execute(root: &Path, a: &GraphArgs, i: &Inputs) -> Result<Option<(Value, 
             1,
         )));
     }
+    let exists = file.exists();
     let mut db = if status || verify {
         Connection::open_with_flags(file, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?
     } else {
@@ -25,8 +26,30 @@ pub fn execute(root: &Path, a: &GraphArgs, i: &Inputs) -> Result<Option<(Value, 
         Connection::open(file)?
     };
     db.busy_timeout(std::time::Duration::from_secs(2))?;
-    if !status && !verify {
+    if exists {
+        let identity: i64 = db.query_row("PRAGMA application_id", [], |r| r.get(0))?;
+        let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        ensure!(identity == 0x41473531 && version == 1, "invalid_snapshot");
+        let blank = Connection::open_in_memory()?;
+        blank.execute_batch(include_str!("schema.sql"))?;
+        let schema = "SELECT group_concat(sql, char(10)) FROM (SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY name)";
+        ensure!(
+            db.query_row(schema, [], |r| r.get::<_, Option<String>>(0))?
+                == blank.query_row(schema, [], |r| r.get::<_, Option<String>>(0))?,
+            "invalid_snapshot"
+        );
+    } else {
         db.execute_batch(include_str!("schema.sql"))?;
+        db.execute_batch("PRAGMA application_id=0x41473531; PRAGMA user_version=1;")?;
+    }
+    if verify {
+        let mut copy = Connection::open_in_memory()?;
+        rusqlite::backup::Backup::new(&db, &mut copy)?.run_to_completion(
+            128,
+            std::time::Duration::from_millis(5),
+            None,
+        )?;
+        db = copy;
     }
     let tx = db.transaction()?;
     let baseline = tx
@@ -51,6 +74,7 @@ pub fn execute(root: &Path, a: &GraphArgs, i: &Inputs) -> Result<Option<(Value, 
     let mut packets = vec![];
     let mut graph = Graph::default();
     let mut full = Graph::default();
+    let mut clean_packets = vec![];
     for (repo, meta) in &i.meta {
         let key = hash(format!("{repo}{meta}"));
         let cached = tx
@@ -64,7 +88,9 @@ pub fn execute(root: &Path, a: &GraphArgs, i: &Inputs) -> Result<Option<(Value, 
             extract::repo(i, repo)
         };
         if verify {
-            full.merge(extract::repo(i, repo))
+            let fresh = extract::repo(i, repo);
+            clean_packets.push((key.clone(), serde_json::to_string(&fresh)?));
+            full.merge(fresh)
         }
         packets.push((key, serde_json::to_string(&part)?));
         graph.merge(part);
@@ -79,7 +105,35 @@ pub fn execute(root: &Path, a: &GraphArgs, i: &Inputs) -> Result<Option<(Value, 
     if capture(root, a)?.snapshot != i.snapshot {
         return Ok(None);
     }
-    if !verify && baseline.as_ref() != Some(&i.snapshot) {
+    if !publish(&mut db, i, baseline, packets, &graph)? {
+        return Ok(None);
+    }
+    if verify {
+        let mut clean = Connection::open_in_memory()?;
+        clean.execute_batch(include_str!("schema.sql"))?;
+        publish(&mut clean, i, None, clean_packets, &full)?;
+        diff |= persisted(&clean, i)? != persisted(&db, i)?;
+    }
+    if diff {
+        graph.issue("verification_mismatch", "incremental")
+    }
+    Ok(Some(query::response(a, i, graph)?))
+}
+
+fn persisted(db: &Connection, i: &Inputs) -> Result<Vec<String>> {
+    let mut stmt=db.prepare("SELECT json_array(src,kind,dst,body) AS data FROM edges WHERE view=?1 UNION ALL SELECT json_array(digest,body) FROM packets JOIN links USING(digest) WHERE view=?1 ORDER BY data")?;
+    Ok(stmt
+        .query_map([&i.view], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+fn publish(
+    db: &mut Connection,
+    i: &Inputs,
+    baseline: Option<String>,
+    packets: Vec<(String, String)>,
+    graph: &Graph,
+) -> Result<bool> {
+    if baseline.as_ref() != Some(&i.snapshot) {
         let tx = db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|_| anyhow::anyhow!("busy"))?;
@@ -89,7 +143,7 @@ pub fn execute(root: &Path, a: &GraphArgs, i: &Inputs) -> Result<Option<(Value, 
             })
             .optional()?;
         if previous != baseline {
-            return Ok(None);
+            return Ok(false);
         }
         tx.execute(
             "INSERT OR REPLACE INTO views VALUES (?,?)",
@@ -122,8 +176,5 @@ pub fn execute(root: &Path, a: &GraphArgs, i: &Inputs) -> Result<Option<(Value, 
         }
         tx.commit()?;
     }
-    if diff {
-        graph.issue("verification_mismatch", "incremental")
-    }
-    Ok(Some(query::response(a, i, graph)?))
+    Ok(true)
 }

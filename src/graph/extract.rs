@@ -120,6 +120,11 @@ pub fn routes(raw: &str, contract: &str, files: &Map<String, String>, g: &mut Gr
             }) {
                 g.issue("unresolved_ref", contract)
             }
+            references.retain(|r| {
+                r.starts_with("#/")
+                    && !r.contains(['?', '@', ':'])
+                    && doc.pointer(&r[1..]).is_some()
+            });
             let start = raw
                 .lines()
                 .position(|l| l.contains(route))
@@ -178,6 +183,26 @@ pub fn link(i: &Inputs, g: &mut Graph) {
         g.issue("unclassified_or_missing", missing)
     }
     for c in &i.profile.calls {
+        let origin = g
+            .offers
+            .iter()
+            .filter(|v| v["id"] == c.from)
+            .collect::<Vec<_>>();
+        let [caller] = origin.as_slice() else {
+            g.issue("unresolved_caller", &c.from);
+            continue;
+        };
+        let owner = id("service", &[caller["service"].as_str().unwrap()]);
+        if !g.uses.iter().any(|u| {
+            u["type"] == "DECLARES_CLIENT"
+                && u["from"] == owner
+                && u["targetService"] == c.target
+                && u["method"] == c.method
+                && u["path"] == path("", &c.path)
+        }) {
+            g.issue("unresolved_client", &c.from);
+            continue;
+        }
         let mut proof = vec![];
         for s in &c.sources {
             if let Some(body) = i.files.get(&s.repo).and_then(|m| m.get(&s.file))
