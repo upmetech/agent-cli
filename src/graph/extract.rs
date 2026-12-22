@@ -131,7 +131,7 @@ pub fn routes(raw: &str, contract: &str, files: &Map<String, String>, g: &mut Gr
                 .unwrap_or_default()
                 + 1;
             result.push(
-                json!({"name":name,"method":method,"path":pattern,"refs":references,"line":start}),
+                json!({"route":path("",route),"name":name,"method":method,"path":pattern,"refs":references,"line":start}),
             );
         }
     }
@@ -175,6 +175,9 @@ pub fn repo(i: &Inputs, k: &str) -> Graph {
                 }
             }
         }
+    }
+    for app in i.profile.applications.iter().filter(|a| a.repo == k) {
+        super::dart::extract_app(i, app, &mut g);
     }
     g
 }

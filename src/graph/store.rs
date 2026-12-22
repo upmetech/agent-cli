@@ -97,9 +97,11 @@ pub fn execute(root: &Path, a: &GraphArgs, i: &Inputs) -> Result<Option<(Value, 
     }
     tx.commit()?;
     extract::link(i, &mut graph);
+    graph.diagnostics.dedup();
     let mut diff = false;
     if verify {
         extract::link(i, &mut full);
+        full.diagnostics.dedup();
         diff = graph != full;
     }
     if capture(root, a)?.snapshot != i.snapshot {
