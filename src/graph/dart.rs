@@ -135,7 +135,12 @@ fn routes(files: &Map<String, String>, screen: &str) -> Set<String> {
 }
 pub(super) fn extract_app(i: &Inputs, a: &App, g: &mut Graph) {
     let files = &i.files[&a.repo];
-    let index = index(files, g);
+    let scoped: Map<_, _> = a
+        .files
+        .iter()
+        .filter_map(|path| files.get(path).map(|body| (path.clone(), body.clone())))
+        .collect();
+    let index = index(&scoped, g);
     let Some(raw) = files.get(&a.contract) else {
         return;
     };
@@ -160,12 +165,31 @@ pub(super) fn extract_app(i: &Inputs, a: &App, g: &mut Graph) {
         g.node(
             &key,
             "Screen",
-            json!({"class":screen,"routes":routes(files,screen),"source":src}),
+            json!({"class":screen,"routes":routes(&scoped,screen),"source":src}),
         );
         for (method, m) in &cl.methods {
             for event in rx!(r"\badd\s*\(\s*(?:const\s+)?(\w+)\s*\(").captures_iter(&m.body) {
                 let name = &event[1];
                 let prefix = &m.body[..event.get(0).unwrap().start()];
+                let receiver = if let Some(cascade) = prefix.trim_end().strip_suffix("..") {
+                    rx!(r"(?s)(\w+)\s*\([^;]*\)\s*$")
+                        .captures(cascade.rsplit([';', '=', '{']).next().unwrap())
+                        .map(|c| c[1].to_owned())
+                } else {
+                    rx!(r"(\w+)\s*\.\s*$")
+                        .captures(prefix)
+                        .and_then(|c| cl.fields.get(&c[1]).cloned())
+                };
+                let Some(receiver) = receiver else { continue };
+                if !index
+                    .get(&receiver)
+                    .is_some_and(|v| v.handlers.contains_key(name))
+                {
+                    if receiver.ends_with("Bloc") {
+                        g.issue("unresolved_handler", name)
+                    }
+                    continue;
+                }
                 let trigger = rx!(r"\b(on\w+)\s*:")
                     .captures_iter(prefix)
                     .last()
@@ -179,15 +203,8 @@ pub(super) fn extract_app(i: &Inputs, a: &App, g: &mut Graph) {
                 );
                 g.node(&action, "Action", json!({"trigger":trigger,"event":name}));
                 g.edge(&key, "CONTAINS", &action, json!({"source":proof}));
-                let targets = index
-                    .iter()
-                    .filter(|(k, v)| {
-                        v.handlers.contains_key(name)
-                            && (cl.fields.values().any(|ty| ty == *k)
-                                || m.body.contains(&format!("{k}(")))
-                    })
-                    .collect::<Vec<_>>();
-                if let [(bloc, handler)] = targets.as_slice() {
+                let bloc = &receiver;
+                if let Some(handler) = index.get(bloc) {
                     let src = i.evidence(g, &a.repo, &handler.file, handler.line);
                     ctx.walk(
                         g,
