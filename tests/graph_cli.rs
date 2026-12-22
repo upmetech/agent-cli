@@ -494,3 +494,85 @@ fn graph_concurrent_publish() {
     });
     cli(r, &["verify"], 0);
 }
+
+#[test]
+fn graph_visualize_screen() {
+    let dir = flutter();
+    let root = dir.path();
+    let render = |name: &str| {
+        Command::new(env!("CARGO_BIN_EXE_agent-cli"))
+            .args([
+                "graph",
+                "visualize",
+                "--screen",
+                name,
+                "--registry",
+                "registry.toml",
+            ])
+            .current_dir(root)
+            .output()
+            .unwrap()
+    };
+    let out = render("ItemScreen");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let path = String::from_utf8(out.stdout).unwrap();
+    let html = fs::read_to_string(root.join(path.trim())).unwrap();
+    for token in [
+        "Opened",
+        "Reload",
+        "operation:alpha:http:list",
+        "app.dart",
+        "snapshotId",
+    ] {
+        assert!(html.contains(token), "{token}");
+    }
+    assert!(!html.contains("operation:alpha:http:create"));
+    let v = cli(root, &["visualize", "--screen", "ItemScreen"], 0);
+    assert_eq!(render(v["start"].as_str().unwrap()).stdout, path.as_bytes());
+    assert_eq!(
+        cli(root, &["visualize", "--screen", "Absent"], 2)["error"],
+        "unknown_id"
+    );
+    let file = root.join("src/alpha/app.dart");
+    fs::write(
+        &file,
+        fs::read_to_string(&file)
+            .unwrap()
+            .replace("/start", "/</script><img>"),
+    )
+    .unwrap();
+    assert!(render("ItemScreen").status.success());
+    let updated = fs::read_to_string(root.join(path.trim())).unwrap();
+    assert_ne!(html, updated);
+    assert!(!updated.contains("</script><img>"));
+    assert!(updated.contains(r"\u003c/script>"));
+}
+
+#[test]
+fn graph_visualize_ambiguous_screen() {
+    let dir = flutter();
+    let root = dir.path();
+    let path = root.join("graph.toml");
+    let config = fs::read_to_string(&path).unwrap();
+    let (_, app) = config.split_once("[[applications]]").unwrap();
+    fs::write(
+        &path,
+        format!(
+            "{config}\n[[applications]]{}",
+            app.replace("'demo'", "'second'")
+        ),
+    )
+    .unwrap();
+    let result = cli(root, &["visualize", "--screen", "ItemScreen"], 2);
+    assert_eq!(result["error"], "ambiguous_screen");
+    let result = cli(
+        root,
+        &["visualize", "--screen", "screen:demo:app.dart:ItemScreen"],
+        0,
+    );
+    assert_eq!(result["nodes"].as_array().unwrap().len(), 4);
+}
