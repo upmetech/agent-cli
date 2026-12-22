@@ -126,3 +126,47 @@ installations follow the approved workspace pin, so coordinate the two
 releases to avoid a temporary return to the previous engine version.
 
 Licensed under [Apache-2.0](LICENSE).
+
+## Local architecture graph
+
+Run from the workspace root. `agent-cli graph build --json` reads the local
+agent.toml inventory, or an explicit `--registry src/registry/agent.toml`.
+If both are present their repositories must match. This command trusts
+the local project owner and checks selected local origins. It does not
+contact a registry, download a release or execute the indexed projects.
+Use `--config` for a graph.toml outside the registry directory but within
+this workspace. Example configuration:
+
+```toml
+[[services]]
+key = "sales"
+repo = "sales"
+contracts = ["api.yaml"]
+generator = "clients.yaml"
+clients = { stock = "inventory" }
+
+[[services]]
+key = "inventory"
+repo = "warehouse"
+contracts = ["swagger.json"]
+```
+
+The generator file maps client names to repository-relative contract paths
+under `clients`. An unused contract produces DECLARES_CLIENT only. To record
+a reviewed server call use a `[[calls]]` block with from (operation ID),
+target (service key), method, path, reason and sources (array of repo,
+file, 1-based line and SHA-256 hash objects). A changed source invalidates
+the call. Use an `[excluded]` map of repository names to reasons for projects
+outside scope. Only listed files and local references are considered.
+
+Use `graph status` for freshness, `graph show ID --depth 2` for outgoing
+links, `graph show ID --view services` for service counts, `graph callers ID`
+for inbound calls and `graph coverage` for diagnostics. Queries refresh the
+index. `graph verify` compares incremental and clean reconstruction in memory
+without publishing. Supply `--checkout NAME=src/worktrees/PATH` for each
+linked checkout and repeat the same options on each command. Keep
+`.agent/graph/` private and untracked. Cache entries are derived from
+local working files, including uncommitted changes. A full result covers
+only supported constructs in the selected files. Exit 0 means success,
+1 means partial, truncated, stale, missing status or verification mismatch,
+2 means invalid input or failure. Use `--json` for machine-readable evidence.

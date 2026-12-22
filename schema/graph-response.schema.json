@@ -1,0 +1,77 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "schemaVersion": {
+      "type": "string",
+      "const": "graph.v1"
+    },
+    "snapshotId": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "inputs": {
+      "type": "object"
+    },
+    "nodes": {
+      "type": "array"
+    },
+    "edges": {
+      "type": "array"
+    },
+    "evidence": {
+      "type": "object"
+    },
+    "diagnostics": {
+      "type": "array"
+    },
+    "scope": {
+      "type": "array"
+    },
+    "truncated": {
+      "type": "boolean"
+    },
+    "completeness": {
+      "type": "string"
+    },
+    "freshness": {
+      "type": "string"
+    }
+  },
+  "oneOf": [
+    {
+      "required": [
+        "schemaVersion",
+        "snapshotId",
+        "inputs",
+        "nodes",
+        "edges",
+        "evidence",
+        "diagnostics",
+        "scope",
+        "truncated",
+        "completeness",
+        "freshness"
+      ]
+    },
+    {
+      "required": [
+        "schemaVersion",
+        "error"
+      ]
+    },
+    {
+      "required": [
+        "schemaVersion",
+        "freshness"
+      ],
+      "not": {
+        "required": [
+          "nodes"
+        ]
+      }
+    }
+  ]
+}

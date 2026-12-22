@@ -1,0 +1,225 @@
+use serde_json::Value;
+use std::{fs, path::Path, process::Command};
+fn cli(root: &Path, args: &[&str], code: i32) -> Value {
+    let out = Command::new(env!("CARGO_BIN_EXE_agent-cli"))
+        .args(["graph"])
+        .args(args)
+        .args(["--registry", "registry.toml", "--json"])
+        .current_dir(root)
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(code),
+        "{args:?} {} {}",
+        String::from_utf8_lossy(&out.stderr),
+        String::from_utf8_lossy(&out.stdout)
+    );
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+fn workspace() -> tempfile::TempDir {
+    let d = tempfile::tempdir().unwrap();
+    let r = d.path();
+    let repo = r.join("src/alpha");
+    fs::create_dir_all(&repo).unwrap();
+    for args in [
+        &["init", "-q"][..],
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/example/alpha",
+        ],
+        &[
+            "-c",
+            "user.name=A",
+            "-c",
+            "user.email=a@example.org",
+            "commit",
+            "-qm",
+            "init",
+            "--allow-empty",
+        ],
+    ] {
+        assert!(
+            Command::new("git")
+                .current_dir(&repo)
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    fs::write(
+        r.join("registry.toml"),
+        "[[repositories]]\nname='alpha'\nurl='https://github.com/example/alpha'",
+    )
+    .unwrap();
+    fs::write(
+        r.join("graph.toml"),
+        "[[services]]\nrepo='alpha'\nkey='alpha'\ncontracts=['api.yaml']",
+    )
+    .unwrap();
+    fs::write(repo.join("api.yaml"),"openapi: 3.0.3\nservers: [{url: /api}]\npaths:\n  /items/{id}:\n    get: {operationId: list}").unwrap();
+    d
+}
+#[test]
+fn graph_registry() {
+    let d = workspace();
+    let r = d.path();
+    assert_eq!(cli(r, &["status"], 1)["freshness"], "missing");
+    assert!(!r.join(".agent").exists());
+    fs::write(
+        r.join("agent.toml"),
+        "[workspace]\nversion='1.0.0'\n[project]\nname='a'\nlanguage='en'",
+    )
+    .unwrap();
+    cli(r, &["build"], 2);
+}
+#[test]
+fn graph_verify() {
+    let d = workspace();
+    let r = d.path();
+    cli(r, &["verify"], 2);
+    let first = cli(r, &["build"], 0);
+    assert!(
+        first["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n["id"] == "operation:alpha:http:list")
+    );
+    cli(r, &["show", "service:alpha"], 0);
+    let file = r.join("src/alpha/api.yaml");
+    fs::write(
+        &file,
+        fs::read_to_string(&file).unwrap().replace("list", "find"),
+    )
+    .unwrap();
+    cli(r, &["verify"], 0);
+    assert_eq!(cli(r, &["status"], 1)["freshness"], "stale");
+    let second = cli(r, &["build"], 0);
+    assert_ne!(first["snapshotId"], second["snapshotId"]);
+    cli(r, &["show", "operation:alpha:http:list"], 2);
+}
+#[test]
+fn graph_clients() {
+    let d = workspace();
+    let r = d.path();
+    let repo = r.join("src/alpha");
+    fs::write(repo.join("gen.yaml"), "clients: {svc: client.yaml}").unwrap();
+    fs::copy(repo.join("api.yaml"), repo.join("client.yaml")).unwrap();
+    fs::write(
+        repo.join("caller.yaml"),
+        "swagger: '2.0'\npaths: {/send: {post: {operationId: send}}}",
+    )
+    .unwrap();
+    fs::write(r.join("graph.toml"),"[[services]]\nrepo='alpha'\nkey='alpha'\ncontracts=['api.yaml']\n[[services]]\nrepo='alpha'\nkey='sender'\ncontracts=['caller.yaml']\ngenerator='gen.yaml'\nclients={svc='alpha'}").unwrap();
+    let v = cli(r, &["build"], 0);
+    let edges = v["edges"].as_array().unwrap();
+    assert!(edges.iter().any(|e| e["type"] == "DECLARES_CLIENT"));
+    assert!(!edges.iter().any(|e| e["type"] == "CALLS"));
+    fs::remove_file(repo.join("api.yaml")).unwrap();
+    let v = cli(r, &["build"], 1);
+    assert!(
+        !v["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["type"] == "DECLARES_CLIENT")
+    );
+}
+#[test]
+fn graph_checkout() {
+    let d = workspace();
+    let r = d.path();
+    let repo = r.join("src/alpha");
+    let other = r.join("src/worktrees/other");
+    assert!(
+        Command::new("git")
+            .current_dir(&repo)
+            .args(["worktree", "add", "--detach", "-q"])
+            .arg(&other)
+            .status()
+            .unwrap()
+            .success()
+    );
+    fs::write(
+        other.join("api.yaml"),
+        "swagger: '2.0'\npaths: {/ping: {get: {operationId: ping}}}",
+    )
+    .unwrap();
+    let a = cli(r, &["build"], 0);
+    let b = cli(r, &["build", "--checkout", "alpha=src/worktrees/other"], 0);
+    assert_ne!(a["snapshotId"], b["snapshotId"]);
+    assert_eq!(a["snapshotId"], cli(r, &["status"], 0)["snapshotId"]);
+    assert!(!b.to_string().contains("operation:alpha:http:list"));
+    cli(r, &["build", "--checkout", "alpha=src/alpha"], 2);
+    #[cfg(unix)]
+    {
+        fs::remove_file(repo.join("api.yaml")).unwrap();
+        std::os::unix::fs::symlink(r.join("graph.toml"), repo.join("api.yaml")).unwrap();
+        cli(r, &["build"], 2);
+    }
+}
+#[test]
+fn graph_manual() {
+    use sha2::{Digest, Sha256};
+    let d = workspace();
+    let r = d.path();
+    let repo = r.join("src/alpha");
+    fs::write(repo.join("x.go"), "one").unwrap();
+    let source = format!("{:x}", Sha256::digest("one"));
+    let mut profile = fs::read_to_string(r.join("graph.toml")).unwrap();
+    profile.push_str(&format!("\n[[calls]]\nfrom='operation:alpha:http:list'\ntarget='alpha'\nmethod='GET'\npath='/api/items/{{key}}'\nreason='confirmed'\nsources=[{{repo='alpha',file='x.go',line=1,hash='{source}'}}]"));
+    fs::write(r.join("graph.toml"), profile).unwrap();
+    let v = cli(r, &["callers", "operation:alpha:http:list"], 0);
+    assert_eq!(v["edges"][0]["type"], "CALLS");
+    fs::write(repo.join("x.go"), "two").unwrap();
+    let v = cli(r, &["build"], 1);
+    assert_eq!(v["diagnostics"][0]["code"], "stale");
+    assert!(
+        !v["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["type"] == "CALLS")
+    );
+}
+#[test]
+fn graph_verify_corruption() {
+    let d = workspace();
+    let r = d.path();
+    cli(r, &["build"], 0);
+    let db = rusqlite::Connection::open(r.join(".agent/graph/graph.db")).unwrap();
+    db.execute(
+        "UPDATE packets SET body=json_set(body, '$.nodes',json('{}'))",
+        [],
+    )
+    .unwrap();
+    assert_eq!(cli(r, &["verify"], 1)["matches"], false);
+}
+#[test]
+fn graph_query_limit() {
+    let d = workspace();
+    let r = d.path();
+    let mut spec = "openapi: 3.0.0\npaths:\n".to_string();
+    for j in 0..101 {
+        spec += &format!("  /x{j}: {{get: {{operationId: query{j}}}}}\n");
+    }
+    fs::write(r.join("src/alpha/api.yaml"), spec).unwrap();
+    let v = cli(r, &["show", "service:alpha"], 1);
+    assert_eq!(v["nodes"].as_array().unwrap().len(), 100);
+    assert_eq!(v["truncated"], true);
+}
+#[test]
+fn graph_bad_binding() {
+    let d = workspace();
+    let r = d.path();
+    fs::write(
+        r.join("graph.toml"),
+        "[[services]]\nrepo='alpha'\nkey='alpha'\ncontracts=['api.yaml']\nclients={broken='alpha'}",
+    )
+    .unwrap();
+    cli(r, &["build"], 2);
+}

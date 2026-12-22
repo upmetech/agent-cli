@@ -23,3 +23,5 @@ walkdir = "2"
 ureq = {version="3",features=["json"]}
 serde_path_to_error = "0.1"
 base64 = "0.22"
+rusqlite = { version = "0.44.0", features = ["bundled"] }
+serde_yaml = "0.9.34"

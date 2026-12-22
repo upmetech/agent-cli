@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "required": [
+    "nodes",
+    "edges",
+    "offers",
+    "uses",
+    "diagnostics",
+    "evidence"
+  ],
+  "properties": {
+    "nodes": {
+      "type": "object"
+    },
+    "edges": {
+      "type": "object"
+    },
+    "offers": {
+      "type": "array"
+    },
+    "uses": {
+      "type": "array"
+    },
+    "diagnostics": {
+      "type": "array"
+    },
+    "evidence": {
+      "type": "object"
+    }
+  }
+}

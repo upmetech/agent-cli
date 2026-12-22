@@ -1,6 +1,7 @@
 mod doctor;
 mod git;
 mod github;
+mod graph;
 mod report;
 mod verify;
 use serde::Serialize;
@@ -122,6 +123,7 @@ struct Cli {
 }
 #[derive(clap::Subcommand)]
 enum Action {
+    Graph(graph::GraphArgs),
     /// Validate a local agent-workspace checkout without installing it
     CheckReference {
         /// Require approved binary digest formats for both platforms
@@ -214,6 +216,7 @@ fn run(root: &Path, rel: &release::Release, cmd: Command) -> Result<u8> {
 }
 fn start() -> Result<u8> {
     let command = match Cli::parse().command {
+        Action::Graph(args) => return graph::run(args),
         Action::CheckReference { release } => {
             return match release::check_reference(&std::env::current_dir()?, release) {
                 Ok(()) => {
