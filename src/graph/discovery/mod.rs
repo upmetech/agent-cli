@@ -14,6 +14,11 @@ pub(super) fn prepare(
         return Ok(Value::Null);
     };
     config::validate(c, repos)?;
+    for a in c.applications.values() {
+        if let Some(db) = &a.database {
+            profile.databases.insert(a.key.clone(), db.clone());
+        }
+    }
     let doc: toml::Value = toml::from_str(raw)?;
     ensure!(
         doc.as_table().is_some_and(|t| t.len() == 1),

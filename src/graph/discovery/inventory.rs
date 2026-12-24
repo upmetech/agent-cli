@@ -36,6 +36,8 @@ pub(crate) fn candidate(file: &str) -> bool {
     if [
         "secret",
         "credential",
+        "example.",
+        "sample.",
         "private-key",
         "service-account",
         "google-services",

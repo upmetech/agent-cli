@@ -11,11 +11,30 @@ fn getter(name: &str) -> String {
         .map(|c| c.to_lowercase().to_string() + chars.as_str())
         .unwrap_or_default()
 }
-pub(super) fn schema(i: &Inputs, a: &App, classes: &Index, g: &mut Graph) -> Local {
+pub(super) fn schema(i: &Inputs, a: &App, classes: &Index, g: &mut Graph) -> Map<String, Local> {
+    let mut dbs = Set::new();
+    if let Some(db) = i.profile.databases.get(&a.key) {
+        dbs.insert(db.clone());
+    }
+    if i.profile.discovery.is_some() {
+        for file in &a.files {
+            if let Some(b) = i.files[&a.repo].get(file) {
+                for m in rx!(r"(?s)@DriftDatabase\s*\((.*?)\)\s*class\s+(\w+)").captures_iter(b) {
+                    dbs.insert(m[2].to_owned());
+                }
+            }
+        }
+    }
+    dbs.into_iter()
+        .map(|db| {
+            let data = database(i, a, classes, g, &db);
+            (db, data)
+        })
+        .collect()
+}
+fn database(i: &Inputs, a: &App, classes: &Index, g: &mut Graph, db: &str) -> Local {
     let mut out = Local::default();
-    let Some(db) = i.profile.databases.get(&a.key) else {
-        return out;
-    };
+
     let Some(cl) = classes.get(db) else {
         g.issue("missing_database", db);
         return out;

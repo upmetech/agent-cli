@@ -61,6 +61,14 @@ pub(crate) fn classify(i: &Inputs, k: &str, g: &mut Graph) -> Vec<Service> {
             svc.generator = Some(file.clone());
             continue;
         }
+        // A tag splitter emits an aggregate and a mirror of the source catalog.
+        if files.contains_key(&format!("{prefix}api/index.json"))
+            && files.contains_key(&format!("{prefix}swagger/tags/index.json"))
+            && (file.starts_with(&format!("{prefix}swagger/tags/"))
+                || file == &format!("{prefix}swagger-main.json"))
+        {
+            continue;
+        }
         if file
             .split('/')
             .any(|p| matches!(p, "clients" | "contracts" | "api-spec"))

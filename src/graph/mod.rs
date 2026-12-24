@@ -54,6 +54,7 @@ pub struct GraphArgs {
 #[derive(clap::Subcommand)]
 enum Cmd {
     Build,
+    Screens,
     /// Write an offline screen waterfall and print its path.
     Visualize {
         /// Exact screen class or full screen ID.

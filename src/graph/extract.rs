@@ -278,6 +278,7 @@ pub fn repo(i: &Inputs, k: &str) -> Graph {
             typeorm::extract(i, service, cfg, &mut g);
         }
     }
+    dart::discover(i, k, &mut g);
     for app in i.profile.applications.iter().filter(|a| a.repo == k) {
         super::dart::extract_app(i, app, &mut g);
     }

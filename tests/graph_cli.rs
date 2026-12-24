@@ -960,3 +960,50 @@ fn graph_auto_clients() {
     let v = cli(r, &["show", "service:alpha"], 1);
     assert_eq!(v["edges"], serde_json::json!([]));
 }
+fn auto_flutter() -> tempfile::TempDir {
+    let d = flutter();
+    let r = d.path();
+    let p = r.join("src/alpha");
+    fs::write(
+        r.join("graph.toml"),
+        "[discovery]\nmode='auto'\n[discovery.applications.alpha]\nkey='demo'\nprovider='alpha'",
+    )
+    .unwrap();
+    fs::write(
+        p.join("pubspec.yaml"),
+        "name: demo\ndependencies:\n  flutter: {sdk: flutter}",
+    )
+    .unwrap();
+    fs::create_dir(p.join("lib")).unwrap();
+    fs::rename(p.join("app.dart"), p.join("lib/app.dart")).unwrap();
+    d
+}
+#[test]
+fn graph_auto_routes() {
+    let d = auto_flutter();
+    let r = d.path();
+    let p = r.join("src/alpha/lib");
+    fs::write(p.join("b.dart"), "class Detail extends StatelessWidget {}").unwrap();
+    fs::write(p.join("a.dart"),r#"import 'b.dart' as b;
+ class Detail extends StatelessWidget {}
+ class UnusedScreen extends StatelessWidget {}
+ final routes=[GoRoute(path:'/a',builder:(_,s)=>Detail(),routes:[GoRoute(path:'b',pageBuilder:(_,s)=>Page(child:b.Detail()))])];"#).unwrap();
+    let v = cli(r, &["screens"], 1);
+    let screens = v["screens"].as_array().unwrap();
+    assert_eq!(screens.len(), 3);
+    assert_eq!(screens[1]["routes"][1], "/start");
+    assert_eq!(screens[2]["routes"][0], "/a/b");
+}
+#[test]
+fn graph_auto_actions() {
+    let d = auto_flutter();
+    let r = d.path();
+    fs::write(r.join("src/alpha/lib/view.dart"),r#"import 'app.dart';
+ class Feed extends StatelessWidget {
+ Widget build(context)=>Provider(create:(_)=>ListCubit()..load(), child:Refresh(onRefresh:()=>context.read<ListCubit>().load()));}
+ class ListCubit { final ItemRepository _repo; void load(){ _repo.fetch(); } }
+ final route=GoRoute(path:'/feed',builder:(_,s)=>Feed());"#).unwrap();
+    let v = cli(r, &["coverage"], 1);
+    assert_eq!(v["uses"].as_array().unwrap().len(), 4);
+    assert!(v.to_string().contains("missing_provider_contract"));
+}
