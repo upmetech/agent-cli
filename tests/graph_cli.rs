@@ -674,3 +674,180 @@ fn graph_typeorm_default_join() {
             .any(|e| e["type"] == "REFERENCES" && e["proofs"].as_array().unwrap().len() == 2)
     );
 }
+#[test]
+fn graph_typeorm_operations() {
+    let d = orm();
+    let root = d.path();
+    let cfg = root.join("graph.toml");
+    fs::write(
+        &cfg,
+        fs::read_to_string(&cfg)
+            .unwrap()
+            .replace("operations=[]", "operations=['Api.load','Api.edit']")
+            .replace("['model.ts']", "['model.ts','api.ts','db.ts']"),
+    )
+    .unwrap();
+    fs::write(root.join("src/alpha/api.yaml"),"openapi: 3.0.3\nservers: [{url: /api}]\npaths:\n  /items/me:\n    get: {operationId: Api.load}\n    put: {operationId: Api.edit}").unwrap();
+    fs::write(root.join("src/alpha/db.ts"),"import {DataSource} from 'typeorm'; export const withReadEm = fn => fn(AppDataSource.manager); export const AppDataSource = new DataSource();").unwrap();
+    let path = root.join("src/alpha/api.ts");
+    let src = r#"
+import {JsonController, Get, Put} from 'routing-controllers';
+import {EntityManager} from 'typeorm';
+import {withReadEm,AppDataSource} from './db';
+import {Item,ItemLink} from './model';
+@JsonController('/items')
+export class Api{
+ constructor(private service:Service){}
+ @Get('/me') load(){return this.service.read();}
+ @Put('/me') edit(){return AppDataSource.transaction(async tx=>tx.save(Item, data));}
+}
+class Service{
+ read(){return withReadEm(async em=>this.find(em));}
+ find(tx:EntityManager){
+  const example="tx.save(Item,data)";
+  other.save(Item,data);
+  tx.createQueryBuilder(ItemLink,'l');
+  tx.count(ItemLink,{where:{leftId:id}});
+  tx.count(ItemLink,{where:{rightId:id}});
+  tx.findOne(Item,{relations:{related:true}});
+  return tx.createQueryBuilder(ItemLink,'l').innerJoinAndSelect('l.left','i').getMany();
+ }
+ unused(){return withReadEm(em=>em.save(Item,data));}
+}
+"#;
+    fs::write(&path, src).unwrap();
+    let get = "operation:alpha:http:Api.load";
+    let v = cli(root, &["show", get, "--depth", "1"], 0);
+    let edges = v["edges"].as_array().unwrap();
+    assert_eq!(edges.len(), 2);
+    assert!(edges.iter().all(|e| e["type"] == "READS"));
+    let edge = edges
+        .iter()
+        .find(|e| e["to"].as_str().unwrap().ends_with(":item_link"))
+        .unwrap();
+    assert_eq!(edge["proofs"].as_array().unwrap().len(), 4);
+    let put = cli(
+        root,
+        &["show", "operation:alpha:http:Api.edit", "--depth", "1"],
+        0,
+    );
+    assert_eq!(put["edges"][0]["type"], "WRITES");
+    fs::write(
+        &path,
+        src.replace("tx.count(ItemLink,{where:{rightId:id}});", ""),
+    )
+    .unwrap();
+    let changed = cli(root, &["show", get, "--depth", "1"], 0);
+    assert!(!changed["edges"].to_string().contains("rightId"));
+    for invalid in [
+        format!("import {{Item}} from './other';\n{src}"),
+        src.replace("related:true", "missing:true"),
+        src.replace("@Get('/me')", "@Get('/moved')"),
+        src.replace("this.find(em)", "this.read()"),
+    ] {
+        fs::write(&path, invalid).unwrap();
+        let bad = cli(root, &["build"], 1);
+        assert!(
+            bad["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|d| d["item"] == get)
+        );
+    }
+    fs::write(&path, src).unwrap();
+    fs::write(
+        root.join("src/alpha/db.ts"),
+        "// export const withReadEm = fn => fn(AppDataSource.manager);
+export const AppDataSource = new DataSource();",
+    )
+    .unwrap();
+    let bad = cli(root, &["show", get], 1);
+    assert!(bad["edges"].as_array().unwrap().is_empty());
+    for body in [
+        "export const withReadEm=fn=>ignore(AppDataSource.manager); export const AppDataSource = new DataSource();",
+        "import {AppDataSource} from './missing'; export const withReadEm=fn=>fn(AppDataSource.manager);",
+    ] {
+        fs::write(
+            root.join("src/alpha/db.ts"),
+            format!("import {{DataSource}} from 'typeorm'; {body}"),
+        )
+        .unwrap();
+        let bad = cli(root, &["show", get], 1);
+        assert!(bad["edges"].as_array().unwrap().is_empty());
+    }
+}
+#[test]
+fn graph_typeorm_visualize() {
+    let d = flutter();
+    let root = d.path();
+    let cfg = root.join("graph.toml");
+    fs::write(&cfg,fs::read_to_string(&cfg).unwrap().replace("[[applications]]","[services.typeorm]\ndatabase='store'\nschema='public'\nnaming='default'\nfiles=['api.ts','db.ts']\noperations=['Api.load']\n[[applications]]")).unwrap();
+    let api = root.join("src/alpha/api.yaml");
+    fs::write(
+        &api,
+        fs::read_to_string(&api)
+            .unwrap()
+            .replace("operationId: list", "operationId: Api.load"),
+    )
+    .unwrap();
+    fs::write(
+        root.join("src/alpha/db.ts"),
+        "import {DataSource} from 'typeorm'; export const withReadEm = fn => fn(AppDataSource.manager); export const AppDataSource = new DataSource();",
+    )
+    .unwrap();
+    fs::write(
+        root.join("src/alpha/api.ts"),
+        r#"
+import {JsonController, Get} from 'routing-controllers';
+import {Entity, PrimaryColumn} from 'typeorm';
+import {withReadEm} from './db';
+@Entity() export class Record { @PrimaryColumn() id:string; }
+@JsonController('/items') export class Api {
+ @Get('/{id}') load(){return withReadEm(em=>em.findOne(Record,{where:{id:1}}));}
+}
+"#,
+    )
+    .unwrap();
+    let v = cli(root, &["visualize", "--screen", "ItemScreen"], 0);
+    let model = "model:postgres:store:public:record";
+    assert!(
+        v["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n["id"] == model)
+    );
+    let reverse = cli(root, &["callers", model, "--depth", "3"], 0);
+    assert!(
+        reverse["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n["id"] == v["start"])
+    );
+}
+#[test]
+fn graph_typeorm_bad_pair() {
+    let d = orm();
+    let path = d.path().join("src/alpha/model.ts");
+    let text = fs::read_to_string(&path).unwrap();
+    for bad in [
+        text.replacen("right_id", "left_id", 1),
+        text.replacen(
+            "referencedColumnName:'id'",
+            "referencedColumnName:'missing'",
+            1,
+        ),
+    ] {
+        fs::write(&path, bad).unwrap();
+        let v = cli(d.path(), &["build"], 1);
+        assert!(
+            v["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|d| d["code"] == "conflict")
+        );
+    }
+}

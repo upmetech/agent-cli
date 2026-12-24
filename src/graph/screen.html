@@ -98,7 +98,25 @@ function extend(parent,edge,proof,index) {
     for(const col of target.columns || []) {
         info.push([col.name,col.type,target.pk?.includes(col.name)?'PK':'',col.nullable?'nullable':''].filter(Boolean).join(' · '));
     }
-    parent.children.set(edge.id+'#'+index,branch(edge.type,title,subtitle,info));
+    const leaf = branch(edge.type,title,subtitle,info);
+    parent.children.set(edge.id+'#'+index,leaf);
+    if(api) {
+        for(const access of outgoing(edge.to)) {
+            const table = nodes.get(access.to);
+            if(table?.engine !== 'postgres') continue;
+            const paths = [];
+            const modes = new Set();
+            for(const p of access.proofs) {
+                const label = [p.access,...(p.fields || []),p.conditional?'условно':''].filter(Boolean).join(' · ');
+                modes.add(label);
+                paths.push(label,...p.sources.map(source));
+            }
+            const columns = table.columns.map(col => [col.name,col.type,
+                table.pk.includes(col.name)?'PK':'',col.nullable?'nullable':''].filter(Boolean).join(' · '));
+            leaf.children.set(access.id,branch(access.type,'PostgreSQL · '+table.schema+'.'+table.table,
+                access.type+' · '+[...modes].join(' / '),[table.class,...paths,...columns]));
+        }
+    }
 }
 function flatten(node,depth,list) {
     node.depth = depth;
