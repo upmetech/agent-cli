@@ -208,6 +208,31 @@ pub(super) fn discover(i: &Inputs, k: &str, g: &mut Graph) {
         extract_app(i, &app, g);
     }
 }
+fn reachable(cl: &Class) -> Set<&str> {
+    let mut names = Set::new();
+    let mut pending = vec![
+        "build",
+        "initState",
+        "didChangeDependencies",
+        "didUpdateWidget",
+        "dispose",
+        "activate",
+        "deactivate",
+    ];
+    while let Some(name) = pending.pop() {
+        if !names.insert(name) {
+            continue;
+        }
+        if let Some(m) = cl.methods.get(name) {
+            for ident in rx!(r"\b\w+\b").find_iter(&m.code) {
+                if let Some((key, _)) = cl.methods.get_key_value(ident.as_str()) {
+                    pending.push(key.as_str());
+                }
+            }
+        }
+    }
+    names
+}
 fn widgets<'a>(index: &'a Index, root: &'a Class, name: &str) -> Vec<&'a Class> {
     let mut out = vec![];
     let mut pending = vec![(root, name.to_owned())];
@@ -222,7 +247,10 @@ fn widgets<'a>(index: &'a Index, root: &'a Class, name: &str) -> Vec<&'a Class> 
             .find(|c| c.file == widget.file && c.base.contains(&state))
             .unwrap_or(widget);
         out.push(cl);
-        for m in cl.methods.values() {
+        for m in reachable(cl)
+            .into_iter()
+            .filter_map(|name| cl.methods.get(name))
+        {
             for sub in rx!(r"\b(_\w+)\s*\(").captures_iter(&m.code) {
                 let name = &sub[1];
                 if let Some(child) = index
@@ -247,7 +275,18 @@ pub(super) fn extract_app(i: &Inputs, a: &App, g: &mut Graph) {
         .collect();
     let index = index(i, &scoped, g);
     let auto = i.profile.discovery.is_some();
-    let libs = libraries::Libraries::new(&scoped);
+    let prefix = a
+        .files
+        .first()
+        .and_then(|f| f.split_once("lib/"))
+        .map_or("", |x| x.0);
+    let package = files.get(&format!("{prefix}pubspec.yaml")).and_then(|raw| {
+        rx!(r"(?m)^name:\s*([\w-]+)")
+            .captures(raw)?
+            .get(1)
+            .map(|p| p.as_str())
+    });
+    let libs = libraries::Libraries::new(&scoped, auto, package);
     let mut catalog = routes::discover(i, a, &scoped, &index, &libs, g);
     if !auto {
         for c in index.values() {
@@ -291,7 +330,11 @@ pub(super) fn extract_app(i: &Inputs, a: &App, g: &mut Graph) {
             json!({"class":screen,"routes":registration.paths,"registrations":registration.proofs,"source":src}),
         );
         for cl in widgets(&index, widget, screen) {
+            let live = reachable(cl);
             for (method, m) in &cl.methods {
+                if auto && !live.contains(method.as_str()) {
+                    continue;
+                }
                 for event in rx!(r"\badd\s*\(\s*(?:const\s+)?(\w+)\s*\(").captures_iter(&m.code) {
                     let name = &event[1];
                     let prefix = &m.code[..event.get(0).unwrap().start()];
@@ -311,9 +354,12 @@ pub(super) fn extract_app(i: &Inputs, a: &App, g: &mut Graph) {
                     }) else {
                         continue;
                     };
-                    let receiver = libs
-                        .resolve(&index, &cl.file, &receiver)
-                        .unwrap_or(receiver);
+                    let Some(receiver) = libs.resolve(&index, &cl.file, &receiver) else {
+                        if receiver.ends_with("Bloc") {
+                            g.issue("unresolved_handler", &key)
+                        }
+                        continue;
+                    };
                     if !index
                         .get(&receiver)
                         .is_some_and(|v| v.handlers.contains_key(name))
@@ -359,7 +405,9 @@ pub(super) fn extract_app(i: &Inputs, a: &App, g: &mut Graph) {
  g.node(&action,"Action",json!({"trigger":trigger,"method":cap[3],"receiver":class}));
  let src=i.evidence(g,&a.repo,&cl.file,m.line+prefix.bytes().filter(|b|*b==b'\n').count());
  g.edge(&key,"CONTAINS",&action,json!({"source":src}));
- ctx.walk(g,&action,&libs.resolve(&index,&cl.file,class).unwrap_or(class.into()),&cap[3],vec![],&mut Set::new());
+ if let Some(target)=libs.resolve(&index,&cl.file,class){
+ ctx.walk(g,&action,&target,&cap[3],vec![],&mut Set::new());
+ }else{g.issue("unresolved_class",&action)}
  }
             }
         }

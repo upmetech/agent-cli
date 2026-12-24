@@ -976,6 +976,15 @@ fn auto_flutter() -> tempfile::TempDir {
     .unwrap();
     fs::create_dir(p.join("lib")).unwrap();
     fs::rename(p.join("app.dart"), p.join("lib/app.dart")).unwrap();
+    let path = p.join("lib/app.dart");
+    fs::write(
+        &path,
+        fs::read_to_string(&path).unwrap().replace(
+            "void refresh()",
+            "Widget build(context)=>Refresh(onRefresh:refresh); void refresh()",
+        ),
+    )
+    .unwrap();
     d
 }
 #[test]
@@ -1012,7 +1021,7 @@ fn graph_auto_typeorm() {
     let d = orm();
     let r = d.path();
     let p = r.join("src/alpha");
-    fs::write(r.join("graph.toml"),"[discovery]\nmode='auto'\n[discovery.postgres.alpha]\ndatabase='store'\nschema='public'\nnaming='default'").unwrap();
+    fs::write(r.join("graph.toml"),"[discovery]\nmode='auto'\n[discovery.postgres.alpha]\nroute_prefix='/api'\ndatabase='store'\nschema='public'\nnaming='default'").unwrap();
     fs::write(
         p.join("tsconfig.json"),
         r#"{"compilerOptions":{"paths":{"@data/*":["./*"]}}}"#,
@@ -1143,4 +1152,129 @@ fn graph_auto_coverage() {
     assert_eq!(ids.len(), 150);
     fs::write(p, spec + "  /extra: {post: {operationId: extra}}").unwrap();
     assert_eq!(cli(r, &args, 2)["error"], "invalid_cursor");
+}
+#[test]
+fn graph_auto_import_boundary() {
+    let d = auto_flutter();
+    let r = d.path();
+    let p = r.join("src/alpha/lib");
+    fs::write(
+        p.join("extra.dart"),
+        "class Detail extends StatelessWidget {}",
+    )
+    .unwrap();
+    let route = "final route=GoRoute(path:'/extra',builder:(_,s)=>Detail());";
+    fs::write(p.join("route.dart"), route).unwrap();
+    let missing = cli(r, &["screens"], 1);
+    assert!(!missing["screens"].to_string().contains("Detail"));
+    fs::write(
+        p.join("route.dart"),
+        format!("import 'extra.dart';\n{route}"),
+    )
+    .unwrap();
+    let linked = cli(r, &["screens"], 1);
+    assert!(linked["screens"].to_string().contains("Detail"));
+    fs::write(
+        p.join("route.dart"),
+        format!(
+            "import 'extra.dart' as b;\n{}",
+            route.replace("Detail()", "b.Detail()")
+        ),
+    )
+    .unwrap();
+    assert!(
+        cli(r, &["screens"], 1)["screens"]
+            .to_string()
+            .contains("Detail")
+    );
+    fs::write(
+        p.join("route.dart"),
+        format!("import 'package:another/extra.dart';\n{route}"),
+    )
+    .unwrap();
+    assert!(
+        !cli(r, &["screens"], 1)["screens"]
+            .to_string()
+            .contains("Detail")
+    );
+}
+#[test]
+fn graph_auto_bad_contract() {
+    let d = auto_workspace();
+    let r = d.path();
+    fs::write(r.join("src/alpha/openapi.yaml"), "paths: [").unwrap();
+    assert!(
+        cli(r, &["coverage"], 1)
+            .to_string()
+            .contains("invalid_contract")
+    );
+}
+#[test]
+fn graph_auto_relative_client() {
+    let d = auto_workspace();
+    let r = d.path();
+    let p = r.join("src/alpha");
+    fs::write(p.join("catalog-gen.yaml"), "clients: {catalog: ./api.yaml}").unwrap();
+    fs::write(
+        r.join("graph.toml"),
+        "[discovery]\nmode='auto'\n[discovery.clients.alpha]\ncatalog='alpha'",
+    )
+    .unwrap();
+    let v = cli(r, &["build"], 1);
+    assert_eq!(v["edges"], serde_json::json!([]));
+    assert_eq!(v["uses"][0]["status"], "missing_provider_contract");
+}
+#[test]
+fn graph_auto_ref_scope() {
+    let d = auto_workspace();
+    let r = d.path();
+    fs::write(r.join("src/alpha/api.yaml"),"openapi: 3.0.3\npaths:\n  /items:\n    get: {operationId: list, responses: {'200': {$ref: '#/components/responses/Absent'}}}\n  /ok:\n    get: {operationId: ok}").unwrap();
+    let v = cli(r, &["show", "operation:alpha:http:list"], 1);
+    assert_eq!(v["diagnostics"][0]["code"], "unresolved_ref");
+    assert_eq!(
+        cli(r, &["show", "operation:alpha:http:ok"], 0)["projectCompleteness"],
+        "partial"
+    );
+}
+#[test]
+fn graph_auto_prefix() {
+    let d = orm();
+    let r = d.path();
+    let p = r.join("src/alpha");
+    fs::write(r.join("graph.toml"), "[discovery]\nmode='auto'").unwrap();
+    fs::write(p.join("api.ts"),"import {JsonController, Get} from 'routing-controllers'; @JsonController('/items') export class Api { @Get('/:id') load(){} }").unwrap();
+    let v = cli(r, &["build"], 1);
+    assert!(v.to_string().contains("route_prefix_mismatch"));
+}
+#[test]
+fn graph_auto_dead_callback() {
+    let d = auto_flutter();
+    let r = d.path();
+    let p = r.join("src/alpha/lib/extra.dart");
+    fs::write(p,"class Detail extends StatelessWidget {Widget build(context)=>Text('x'); void unused(){context.read<ItemCubit>().load();}}\n final r=GoRoute(path:'/extra',builder:(_,s)=>Detail());").unwrap();
+    let v = cli(r, &["screens"], 1);
+    let row = v["screens"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["class"] == "Detail")
+        .unwrap();
+    assert_eq!(row["actionCount"], 0);
+}
+#[test]
+fn graph_auto_waterfall_limit() {
+    let d = auto_flutter();
+    let r = d.path();
+    let p = r.join("src/alpha/lib/extra.dart");
+    let mut src = String::from("class Detail extends StatelessWidget {Widget build(context){");
+    for j in 0..110 {
+        src.push_str(&format!("context.read<ItemCubit>().load{j}();"));
+    }
+    src.push_str("return Text('x');}} final r=GoRoute(path:'/extra',builder:(_,s)=>Detail());");
+    fs::write(p, src).unwrap();
+    let v = cli(r, &["visualize", "--screen", "Detail"], 1);
+    assert_eq!(v["truncated"], true);
+    assert!(v["continueAt"].as_str().unwrap().starts_with("action:"));
+    let target = v["continueAt"].as_str().unwrap();
+    assert!(cli(r, &["show", target], 1)["start"] == target);
 }

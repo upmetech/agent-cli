@@ -296,3 +296,7 @@ relinked conservatively. TypeScript and documents with external references
 may require module-wide parsing. Counters track distinct processed inputs,
 including manifests. Static analysis cannot establish runtime order or prove
 that a screen without discovered calls has no side effects.
+
+If the server mounts controllers under a deployment prefix, set route_prefix
+in its discovery.postgres binding (for example "/api"). The default prefix
+is empty. An incompatible contract prefix prevents controller linking.

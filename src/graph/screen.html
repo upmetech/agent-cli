@@ -174,7 +174,7 @@ document.title = screenNode.class+' · Agent CLI';
 $('#meta').textContent = [...(screenNode.routes || []),'Действий в графе — '+actions.length].join(' · ');
 if(graph.projectCompleteness==='partial') $('#warning').textContent =
     graph.selectionCompleteness==='partial'?'Частичное покрытие графа и выбранного экрана':'Частичное покрытие проекта. В выбранной цепочке нет известных разрывов.';
-if(graph.truncated) add($('footer'),'div','Показана часть графа. Продолжение — agent-cli graph show '+graph.start+' --depth 3');
+if(graph.truncated) add($('footer'),'div','Показана часть графа. Продолжение — agent-cli graph show '+graph.continueAt+' --depth 3');
 for(const edge of actions) {
     const a = nodes.get(edge.to);
     const name = a.event || edge.to.split(':').slice(-2).join('.');

@@ -5,6 +5,7 @@ pub fn response(a: &GraphArgs, i: &Inputs, g: Graph) -> Result<(Value, u8)> {
     let mut truncated = false;
     let mut start = None;
     let mut next_cursor = None;
+    let mut continuation = None;
     let mut scope = Set::new();
     let resolved;
     let command = if let Cmd::Visualize { screen } = &a.command {
@@ -85,7 +86,10 @@ pub fn response(a: &GraphArgs, i: &Inputs, g: Graph) -> Result<(Value, u8)> {
             }
             scope = std::mem::take(&mut nodes);
             edges.clear();
-            let fingerprint = hash(format!("{:?}", (&i.snapshot, id, reverse, depth, &a.view)));
+            let fingerprint = hash(format!(
+                "{:?}",
+                (&i.snapshot, id, reverse, depth, &a.view, waterfall)
+            ));
             let offset = if let Some(token) = &a.cursor {
                 let (version, n) = token.split_once('.').context("invalid_cursor")?;
                 let n = n.parse::<usize>().ok().context("invalid_cursor")?;
@@ -98,7 +102,11 @@ pub fn response(a: &GraphArgs, i: &Inputs, g: Graph) -> Result<(Value, u8)> {
             for (n, (key, e)) in order.into_iter().enumerate().skip(offset) {
                 let ends = [e["from"].as_str().unwrap(), e["to"].as_str().unwrap()];
                 if nodes.len() + ends.iter().filter(|s| !nodes.contains(**s)).count() > 100 {
-                    next_cursor = Some(format!("{fingerprint}.{n}"));
+                    if waterfall {
+                        continuation = Some(ends[1]);
+                    } else {
+                        next_cursor = Some(format!("{fingerprint}.{n}"));
+                    }
                     truncated = true;
                     break;
                 }
@@ -229,6 +237,7 @@ pub fn response(a: &GraphArgs, i: &Inputs, g: Graph) -> Result<(Value, u8)> {
         coverage(&mut result, &g);
     }
     if truncated {
+        result["continueAt"] = json!(continuation);
         result["truncationReason"] = json!("node_limit");
     }
     if matches!(a.command, Cmd::Screens) {

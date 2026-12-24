@@ -21,6 +21,8 @@ pub(crate) struct Database {
     pub database: String,
     pub schema: String,
     pub naming: String,
+    #[serde(default)]
+    pub route_prefix: String,
 }
 
 pub(super) fn validate(c: &DiscoveryConfig, repos: &[Repo]) -> Result<()> {
@@ -45,6 +47,7 @@ pub(super) fn validate(c: &DiscoveryConfig, repos: &[Repo]) -> Result<()> {
                         .as_ref()
                         .is_none_or(|v| crate::config::name_ok(v)))
             && c.postgres.values().all(|p| p.naming == "default"
+                && (p.route_prefix.is_empty() || p.route_prefix.starts_with('/'))
                 && crate::config::name_ok(&p.database)
                 && crate::config::name_ok(&p.schema))
             && c.clients.values().all(|m| m.values().all(known)),
