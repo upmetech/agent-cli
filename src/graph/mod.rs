@@ -1,4 +1,5 @@
 mod dart;
+mod discovery;
 mod extract;
 mod inputs;
 mod query;
@@ -72,6 +73,7 @@ enum Cmd {
 #[derive(Deserialize, Debug, Default)]
 #[serde(default, deny_unknown_fields)]
 struct Profile {
+    discovery: Option<discovery::config::DiscoveryConfig>,
     services: Vec<Service>,
     applications: Vec<App>,
     databases: Map<String, String>,

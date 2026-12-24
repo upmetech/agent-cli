@@ -140,6 +140,12 @@ pub fn response(a: &GraphArgs, i: &Inputs, g: Graph) -> Result<(Value, u8)> {
         include(v, &mut evidence, &g)
     }
     let mut result = json!({"schemaVersion":"graph.v1","snapshotId":i.snapshot,"start":start,"inputs":i.meta,"freshness":"fresh","completeness":if partial{"partial"}else{"complete"},"scope":i.meta.keys().collect::<Vec<_>>(),"nodes":selected,"edges":links,"evidence":evidence,"diagnostics":g.diagnostics,"truncated":truncated,"coverage":{"offers":g.offers.len(),"uses":g.uses.len(),"edges":g.edges.len()}});
+    if let Some(map) = i.inventory.as_object() {
+        result["coverage"]
+            .as_object_mut()
+            .unwrap()
+            .extend(map.clone());
+    }
     if a.view.as_deref() == Some("services") {
         result["services"]=Value::Array(stats.into_iter().map(|((from,to),[declared,calls])|json!({"from":from,"to":to,"declared":declared,"calls":calls})).collect());
     }

@@ -254,3 +254,19 @@ The analysis cannot establish runtime coverage. Dynamic dispatch, code
 outside the selection, ambient middleware, raw SQL, implicit cascades and
 arbitrary wrapper or callback patterns can hide effects. Inspect diagnostics
 and source locations before drawing conclusions about writes.
+
+### Automatic discovery (opt in)
+
+Use a graph.toml containing only `[discovery]` and `mode = "auto"`.
+Keep existing explicit profiles unchanged. The registry comes from
+`--registry`, the workspace agent.toml, or src/<workspace-name>/agent.toml
+if that registry lists its own clone and its origin matches. The neighboring
+graph.toml is the default unless `--config` is set. No sibling search is
+performed. Select a linked checkout with `--checkout repo=src/worktrees/name`.
+
+Graph coverage lists registered repositories and the names of unregistered
+directories. Only registered checkouts are indexed. Sources are local Git
+files including untracked, non-ignored edits. Limits are 16 MiB per file,
+256 MiB per checkout and 48 path components. Keep credentials outside API
+and source directories. Declare non-application repositories in
+`[discovery.roles]` using template, infrastructure or tooling.
