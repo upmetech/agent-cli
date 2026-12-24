@@ -19,7 +19,20 @@
       "type": "object"
     },
     "localEdges": {
-      "type": "object"
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["from", "to", "type", "proofs"],
+        "properties": {
+          "proofs": { "type": "array", "minItems": 1 }
+        },
+        "if": { "properties": { "type": { "const": "REFERENCES" } } },
+        "then": {
+          "properties": {
+            "proofs": { "items": { "required": ["column", "targetColumn", "source"] } }
+          }
+        }
+      }
     },
     "offers": {
       "type": "array"

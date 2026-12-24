@@ -1,0 +1,227 @@
+use super::{inputs::Inputs, *};
+use tree_sitter::Node;
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Config {
+    pub database: String,
+    pub schema: String,
+    pub naming: String,
+    pub files: Set<String>,
+    pub operations: Set<String>,
+}
+#[derive(Clone, Copy)]
+struct Ts<'a> {
+    node: Node<'a>,
+    text: &'a str,
+}
+impl<'a> Ts<'a> {
+    fn wrap(self, node: Node<'a>) -> Self {
+        Self { node, ..self }
+    }
+    fn kind(self) -> &'a str {
+        self.node.kind()
+    }
+    fn raw(self) -> &'a str {
+        &self.text[self.node.byte_range()]
+    }
+    fn line(self) -> usize {
+        self.node.start_position().row + 1
+    }
+    fn field(self, key: &str) -> Option<Self> {
+        self.node.child_by_field_name(key).map(|n| self.wrap(n))
+    }
+    fn get(self, key: &str) -> &'a str {
+        self.field(key).map_or("", Self::raw)
+    }
+    fn children(self) -> Vec<Self> {
+        self.node
+            .named_children(&mut self.node.walk())
+            .filter(|n| n.kind() != "comment")
+            .map(|n| self.wrap(n))
+            .collect()
+    }
+    fn literal(self) -> Option<&'a str> {
+        if self.kind() == "string" && self.raw().len() >= 2 {
+            Some(&self.raw()[1..self.raw().len() - 1])
+        } else {
+            None
+        }
+    }
+    fn prop(self, key: &str) -> Option<Self> {
+        self.children()
+            .into_iter()
+            .find(|p| p.kind() == "pair" && p.get("key").trim_matches(['\'', '"']) == key)?
+            .field("value")
+    }
+    fn string(self, key: &str) -> Option<&'a str> {
+        self.prop(key)?.literal()
+    }
+    fn args(self) -> Vec<Self> {
+        self.field("arguments")
+            .map_or_else(Vec::new, Self::children)
+    }
+    fn decorators(self) -> Vec<Self> {
+        let mut nodes = self.children();
+        if self.kind() == "class_declaration"
+            && let Some(n) = self
+                .node
+                .parent()
+                .filter(|n| n.kind() == "export_statement")
+        {
+            nodes.extend(self.wrap(n).children())
+        }
+        let mut prev = self.node.prev_named_sibling();
+        while let Some(n) = prev.filter(|n| matches!(n.kind(), "decorator" | "comment")) {
+            nodes.push(self.wrap(n));
+            prev = n.prev_named_sibling()
+        }
+        nodes
+            .into_iter()
+            .filter(|d| d.kind() == "decorator")
+            .filter_map(|d| d.children().first().copied())
+            .collect()
+    }
+    fn decor(self, key: &str) -> Option<Self> {
+        self.decorators()
+            .into_iter()
+            .find(|d| d.get("function") == key)
+    }
+}
+struct Class<'a> {
+    file: &'a str,
+    decl: Ts<'a>,
+    imports: Map<&'a str, &'a str>,
+}
+impl<'a> Class<'a> {
+    fn members(&self) -> Vec<Ts<'a>> {
+        self.decl.field("body").map_or_else(Vec::new, Ts::children)
+    }
+    fn resolves(&self, name: &str, other: &Self) -> bool {
+        if self.file == other.file {
+            return true;
+        }
+        let Some(path) = self.imports.get(name).filter(|p| p.starts_with('.')) else {
+            return false;
+        };
+        let mut full = PathBuf::from(self.file);
+        full.pop();
+        for part in Path::new(path).components() {
+            match part {
+                std::path::Component::ParentDir => {
+                    if !full.pop() {
+                        return false;
+                    }
+                }
+                std::path::Component::Normal(p) => full.push(p),
+                std::path::Component::CurDir => (),
+                _ => return false,
+            }
+        }
+        full.with_extension("ts") == Path::new(other.file)
+    }
+}
+struct Index<'a> {
+    inputs: &'a Inputs,
+    service: &'a Service,
+    cfg: &'a Config,
+    classes: Map<&'a str, Class<'a>>,
+    models: Map<&'a str, String>,
+}
+impl Index<'_> {
+    fn evidence(&self, g: &mut Graph, file: &str, n: Ts) -> String {
+        self.inputs.evidence(g, &self.service.repo, file, n.line())
+    }
+    fn key(&self, name: &str) -> String {
+        id(
+            "model",
+            &["postgres", &self.cfg.database, &self.cfg.schema, name],
+        )
+    }
+}
+pub(super) fn extract(i: &Inputs, s: &Service, cfg: &Config, g: &mut Graph) {
+    let mut parser = tree_sitter::Parser::new();
+    parser
+        .set_language(&tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into())
+        .expect("typescript grammar");
+    let mut trees = vec![];
+    for file in &cfg.files {
+        let Some(text) = i.files[&s.repo].get(file) else {
+            g.issue("missing_source", file);
+            continue;
+        };
+        let Some(tree) = parser.parse(text, None) else {
+            g.issue("parse_error", file);
+            continue;
+        };
+        if tree.root_node().has_error() {
+            g.issue("parse_error", file);
+            continue;
+        }
+        trees.push((file.as_str(), text.as_str(), tree));
+    }
+    let mut idx = Index {
+        inputs: i,
+        service: s,
+        cfg,
+        classes: Map::new(),
+        models: Map::new(),
+    };
+    let mut conflicts = Set::new();
+    for (file, text, tree) in &trees {
+        let root = Ts {
+            node: tree.root_node(),
+            text,
+        };
+        let mut imports = Map::new();
+        for n in root
+            .children()
+            .into_iter()
+            .filter(|n| n.kind() == "import_statement")
+        {
+            if let Some(module) = n.field("source").and_then(Ts::literal) {
+                for item in n
+                    .children()
+                    .into_iter()
+                    .flat_map(Ts::children)
+                    .flat_map(Ts::children)
+                    .filter(|n| n.kind() == "import_specifier")
+                {
+                    if item.field("alias").is_none() {
+                        imports.insert(item.get("name"), module);
+                    }
+                }
+            }
+        }
+        for n in root.children() {
+            let decl = n.field("declaration").unwrap_or(n);
+            if decl.kind() != "class_declaration" {
+                continue;
+            }
+            let name = decl.get("name");
+            if idx
+                .classes
+                .insert(
+                    name,
+                    Class {
+                        file,
+                        decl,
+                        imports: imports.clone(),
+                    },
+                )
+                .is_some()
+            {
+                conflicts.insert(name);
+            }
+        }
+    }
+    for k in conflicts {
+        idx.classes.remove(k);
+        g.issue("ambiguous_class", k);
+    }
+    schema::build(&mut idx, g);
+    if !cfg.operations.is_empty() {
+        g.issue("unsupported_operations", &s.key);
+    }
+}
+mod schema;
