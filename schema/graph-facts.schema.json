@@ -15,6 +15,7 @@
     "revision"
   ],
   "properties": {
+    "fileFacts": {"type":"object","properties":{"digests":{"type":"object"},"facts":{"type":"object"}}},
     "nodes": {
       "type": "object"
     },

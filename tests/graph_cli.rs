@@ -1063,3 +1063,51 @@ fn graph_auto_typeorm_without_provider() {
     );
     assert!(!v["edges"].to_string().contains("EXPOSES"));
 }
+#[test]
+fn graph_auto_incremental() {
+    let d = auto_flutter();
+    let r = d.path();
+    let p = r.join("src/alpha/lib/added.dart");
+    let cold = cli(r, &["build"], 1);
+    let warm = cli(r, &["build"], 1);
+    assert_eq!(cold["edges"], warm["edges"]);
+    assert_eq!(warm["coverage"]["counters"]["parsedFiles"], 0);
+    fs::write(&p,"class Added extends StatelessWidget {} final route=GoRoute(path:'/new',builder:(_,s)=>Added());").unwrap();
+    let next = cli(r, &["build"], 1);
+    assert_eq!(next["coverage"]["counters"]["parsedFiles"], 1);
+    assert!(next["nodes"].to_string().contains("Added"));
+    assert_eq!(cli(r, &["verify"], 1)["matches"], true);
+    fs::remove_file(p).unwrap();
+    let v = cli(r, &["build"], 1);
+    assert_eq!(v["coverage"]["counters"]["removedFiles"], 1);
+    assert_eq!(v["edges"], cold["edges"]);
+    assert_eq!(v["evidence"], cold["evidence"]);
+}
+#[test]
+fn graph_auto_race() {
+    let d = auto_workspace();
+    let r = d.path();
+    let cold = cli(r, &["build"], 0);
+    let repo = r.join("src/alpha");
+    assert!(
+        Command::new("git")
+            .current_dir(repo)
+            .args([
+                "-c",
+                "user.name=A",
+                "-c",
+                "user.email=a@example.org",
+                "commit",
+                "-qm",
+                "next",
+                "--allow-empty"
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let v = cli(r, &["build"], 0);
+    assert_ne!(v["evidence"], cold["evidence"]);
+    assert_eq!(v["coverage"]["counters"]["parsedFiles"], 0);
+    assert_eq!(cli(r, &["verify"], 0)["matches"], true);
+}

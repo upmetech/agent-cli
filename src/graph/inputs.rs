@@ -1,5 +1,5 @@
 use super::*;
-pub(super) const ANALYZER_VERSION: u32 = 13;
+pub(super) const ANALYZER_VERSION: u32 = 14;
 use crate::config::{self, Repo};
 use std::process::Command;
 #[derive(Deserialize)]
@@ -10,6 +10,7 @@ struct Registry {
     _template: Option<config::Template>,
 }
 pub struct Inputs {
+    pub cache: std::cell::RefCell<cache::Files>,
     pub profile: Profile,
     pub files: Map<String, Map<String, String>>,
     pub meta: Map<String, Value>,
@@ -361,6 +362,7 @@ pub fn capture(root: &Path, a: &GraphArgs) -> Result<Inputs> {
         hash(&raw)
     ));
     Ok(Inputs {
+        cache: Default::default(),
         profile,
         files,
         meta,
