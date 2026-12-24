@@ -51,8 +51,7 @@ pub(crate) fn candidate(file: &str) -> bool {
     }
     let in_dir = |dir: &str| file.split('/').any(|s| s == dir);
     match name {
-        "pubspec.yaml" | "package.json" | "go.mod" | "tsconfig.json" | "upme-gen.yaml"
-        | "upme-gen.yml" => true,
+        "pubspec.yaml" | "package.json" | "go.mod" | "tsconfig.json" => true,
         _ if name.ends_with(".dart") => {
             in_dir("lib") && !name.ends_with(".g.dart") && !name.ends_with(".freezed.dart")
         }

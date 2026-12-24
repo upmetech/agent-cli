@@ -18,7 +18,7 @@ pub fn path(base: &str, route: &str) -> String {
         std::sync::LazyLock::new(|| Regex::new(r"\{[^/{}]+\}|:[a-zA-Z_]\w*").unwrap());
     PARAM.replace_all(&full, "{}").to_string()
 }
-fn document(raw: &str) -> Option<Value> {
+pub(super) fn document(raw: &str) -> Option<Value> {
     serde_json::from_str(raw)
         .ok()
         .or_else(|| serde_yaml::from_str(raw).ok())
@@ -41,6 +41,66 @@ fn refs(v: &Value, out: &mut Set<String>) {
         _ => {}
     }
 }
+fn relative(base: &str, file: &str) -> Option<String> {
+    let mut p = Path::new(base).parent()?.to_owned();
+    for c in Path::new(file).components() {
+        match c {
+            std::path::Component::Normal(v) => p.push(v),
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir if p.pop() => {}
+            _ => return None,
+        }
+    }
+    p.to_str().map(String::from)
+}
+fn dependencies(
+    op: &Value,
+    file: &str,
+    doc: &Value,
+    files: &Map<String, String>,
+    g: &mut Graph,
+) -> Map<String, String> {
+    let mut signatures = Map::new();
+    let mut pending = Set::new();
+    let mut initial = Set::new();
+    refs(op, &mut initial);
+    pending.extend(initial.into_iter().map(|r| (file.to_owned(), r)));
+    while let Some((base, r)) = pending.pop_first() {
+        let (path, ptr) = r.split_once('#').unwrap_or((&r, ""));
+        let Some(target) = (if path.is_empty() {
+            Some(base)
+        } else {
+            relative(&base, path)
+        }) else {
+            g.issue("unresolved_ref", file);
+            continue;
+        };
+        let key = format!("{target}#{ptr}");
+        if signatures.contains_key(&key) {
+            continue;
+        }
+        if signatures.len() >= 512 {
+            g.issue("ref_limit", file);
+            break;
+        }
+        let external;
+        let source = if target == file && !doc.is_null() {
+            Some(doc)
+        } else {
+            external = files.get(&target).and_then(|b| document(b));
+            external.as_ref()
+        };
+        if let Some(value) = source.and_then(|s| s.pointer(ptr)) {
+            signatures.insert(key, hash(value.to_string()));
+            let mut more = Set::new();
+            refs(value, &mut more);
+            pending.extend(more.into_iter().map(|r| (target.clone(), r)));
+        } else {
+            g.issue("unresolved_ref", file)
+        }
+    }
+    signatures
+}
 pub fn routes(raw: &str, contract: &str, files: &Map<String, String>, g: &mut Graph) -> Vec<Value> {
     let Some(doc) = document(raw) else {
         g.issue("invalid_contract", contract);
@@ -56,19 +116,26 @@ pub fn routes(raw: &str, contract: &str, files: &Map<String, String>, g: &mut Gr
             continue;
         }
         let mut item = item.clone();
+        let mut base = contract.to_string();
         let mut seen = Set::new();
         while let Some(r) = item["$ref"].as_str() {
-            if !seen.insert(r.to_owned()) {
+            if !seen.insert((base.clone(), r.to_owned())) {
                 g.issue("cyclic_ref", contract);
                 break;
             }
             let (file, pointer) = r.split_once('#').unwrap_or((r, ""));
-            let target = if file.is_empty() {
+            if !file.is_empty() {
+                let Some(next) = relative(&base, file) else {
+                    g.issue("unresolved_ref", contract);
+                    break;
+                };
+                base = next;
+            }
+            let target = if base == contract {
                 doc.pointer(pointer).cloned()
             } else {
-                let p = Path::new(contract).parent().unwrap().join(file);
                 files
-                    .get(&p.to_string_lossy().to_string())
+                    .get(&base)
                     .and_then(|v| document(v))
                     .and_then(|v| v.pointer(pointer).cloned())
             };
@@ -113,13 +180,13 @@ pub fn routes(raw: &str, contract: &str, files: &Map<String, String>, g: &mut Gr
                 .unwrap_or_else(|| format!("{method} {pattern}"));
             let mut references = Set::new();
             refs(op, &mut references);
-            if references.iter().any(|r| {
-                r.contains("://")
-                    || r.strip_prefix('#')
-                        .is_some_and(|s| doc.pointer(s).is_none())
-            }) {
-                g.issue("unresolved_ref", contract)
-            }
+            let deps = dependencies(
+                op,
+                &base,
+                if base == contract { &doc } else { &Value::Null },
+                files,
+                g,
+            );
             references.retain(|r| {
                 r.starts_with("#/")
                     && !r.contains(['?', '@', ':'])
@@ -131,7 +198,7 @@ pub fn routes(raw: &str, contract: &str, files: &Map<String, String>, g: &mut Gr
                 .unwrap_or_default()
                 + 1;
             result.push(
-                json!({"route":path("",route),"name":name,"method":method,"path":pattern,"refs":references,"line":start}),
+                json!({"route":path("",route),"name":name,"method":method,"path":pattern,"signature":hash(format!("{op}{:?}",deps.values().collect::<Set<_>>())),"refs":references,"line":start}),
             );
         }
     }
@@ -140,7 +207,14 @@ pub fn routes(raw: &str, contract: &str, files: &Map<String, String>, g: &mut Gr
 pub fn repo(i: &Inputs, k: &str) -> Graph {
     let mut g = Graph::default();
     let files = &i.files[k];
-    for service in i.profile.services.iter().filter(|s| s.repo == k) {
+    let discovered = discovery::contracts::classify(i, k, &mut g);
+    let services = i
+        .profile
+        .services
+        .iter()
+        .filter(|s| s.repo == k)
+        .chain(&discovered);
+    for service in services.clone() {
         let sid = id("service", &[&service.key]);
         g.node(&sid, "Service", json!({"repo":k}));
         for file in &service.contracts {
@@ -154,6 +228,23 @@ pub fn repo(i: &Inputs, k: &str) -> Graph {
                 op["source"] = json!(proof);
                 op["service"] = json!(service.key);
                 op["id"] = json!(key);
+                if i.profile.discovery.is_some() {
+                    let same = |v: &&Value| {
+                        v["service"] == service.key
+                            && (v["id"] == key
+                                || (v["method"] == op["method"] && v["path"] == op["path"]))
+                    };
+                    if let Some(prev) = g.offers.iter().find(same) {
+                        if ["name", "method", "path", "refs", "signature"]
+                            .iter()
+                            .all(|field| prev[*field] == op[*field])
+                        {
+                            g.edge(&sid, "EXPOSES", &key, json!({"source":proof}));
+                            continue;
+                        }
+                        g.issue("conflict", &key);
+                    }
+                }
                 g.node(&key, "Operation", op.clone());
                 g.offers.push(op);
                 g.edge(&sid, "EXPOSES", &key, json!({"source":proof}));
@@ -167,7 +258,13 @@ pub fn repo(i: &Inputs, k: &str) -> Graph {
                     g.issue("unknown_client", client);
                     continue;
                 };
-                let Some(raw) = files.get(file) else { continue };
+                let file = &gen_file
+                    .rsplit_once('/')
+                    .map_or_else(|| file.to_string(), |(p, _)| format!("{p}/{file}"));
+                let Some(raw) = files.get(file) else {
+                    g.issue("missing_client", file);
+                    continue;
+                };
                 let binding = i.evidence(&mut g, k, gen_file, 1);
                 for op in routes(raw, file, files, &mut g) {
                     let proof = i.evidence(&mut g, k, file, op["line"].as_u64().unwrap() as usize);
@@ -176,7 +273,7 @@ pub fn repo(i: &Inputs, k: &str) -> Graph {
             }
         }
     }
-    for service in i.profile.services.iter().filter(|s| s.repo == k) {
+    for service in services.clone() {
         if let Some(cfg) = &service.typeorm {
             typeorm::extract(i, service, cfg, &mut g);
         }
@@ -239,7 +336,14 @@ pub fn link(i: &Inputs, g: &mut Graph) {
             })
             .collect::<Vec<_>>();
         if !g.nodes.contains_key(from) || targets.is_empty() {
-            g.issue("unresolved", from);
+            g.issue(
+                if i.profile.discovery.is_some() && targets.is_empty() {
+                    "missing_provider_contract"
+                } else {
+                    "unresolved"
+                },
+                from,
+            );
             continue;
         }
         if targets.len() != 1 {

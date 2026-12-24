@@ -1,5 +1,5 @@
 use super::*;
-pub(super) const ANALYZER_VERSION: u32 = 8;
+pub(super) const ANALYZER_VERSION: u32 = 9;
 use crate::config::{self, Repo};
 use std::process::Command;
 #[derive(Deserialize)]
@@ -245,6 +245,7 @@ pub fn capture(root: &Path, a: &GraphArgs) -> Result<Inputs> {
                 continue;
             }
             if !safe(root, &Path::new("src").join(k))?.exists() {
+                selected.remove(k);
                 inventory["repositories"][k] = json!({"status":"missing"});
                 issues.push(k.clone());
                 continue;

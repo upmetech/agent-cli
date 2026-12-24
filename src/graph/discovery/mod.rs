@@ -45,3 +45,4 @@ pub(super) fn prepare(
     }
     Ok(json!({"repositories":{},"unregistered":outside}))
 }
+pub mod contracts;
