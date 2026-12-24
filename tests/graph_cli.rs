@@ -1007,3 +1007,59 @@ fn graph_auto_actions() {
     assert_eq!(v["uses"].as_array().unwrap().len(), 4);
     assert!(v.to_string().contains("missing_provider_contract"));
 }
+#[test]
+fn graph_auto_typeorm() {
+    let d = orm();
+    let r = d.path();
+    let p = r.join("src/alpha");
+    fs::write(r.join("graph.toml"),"[discovery]\nmode='auto'\n[discovery.postgres.alpha]\ndatabase='store'\nschema='public'\nnaming='default'").unwrap();
+    fs::write(
+        p.join("tsconfig.json"),
+        r#"{"compilerOptions":{"paths":{"@data/*":["./*"]}}}"#,
+    )
+    .unwrap();
+    fs::write(p.join("other.ts"), "export class Item {}").unwrap();
+    let controller = r#"
+ import {JsonController, Get} from 'routing-controllers';
+ import {DataSource} from 'typeorm';
+ import {Item} from '@data/model';
+ export const AppDataSource = new DataSource();
+ export const withReadEm = fn => fn(AppDataSource.manager);
+ @JsonController('/items')
+ export class Api{
+ @Get('/:id') load(){return withReadEm(em=>em.findOne(Item,{}));}
+ }"#;
+    fs::write(p.join("api.ts"), controller).unwrap();
+    let v = cli(r, &["show", "operation:alpha:http:list"], 0);
+    assert!(
+        v["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["type"] == "READS" && e["to"] == "model:postgres:store:public:item")
+    );
+    fs::write(p.join("other.ts"), controller).unwrap();
+    let v = cli(r, &["build"], 1);
+    assert!(v.to_string().contains("ambiguous_handler"));
+    assert!(
+        !v["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["type"] == "READS")
+    );
+}
+#[test]
+fn graph_auto_typeorm_without_provider() {
+    let d = orm();
+    let r = d.path();
+    fs::write(r.join("graph.toml"), "[discovery]\nmode='auto'").unwrap();
+    fs::remove_file(r.join("src/alpha/api.yaml")).unwrap();
+    let v = cli(r, &["build"], 0);
+    assert!(
+        v["nodes"]
+            .to_string()
+            .contains("model:postgres:alpha:public:item")
+    );
+    assert!(!v["edges"].to_string().contains("EXPOSES"));
+}

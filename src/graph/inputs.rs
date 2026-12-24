@@ -1,5 +1,5 @@
 use super::*;
-pub(super) const ANALYZER_VERSION: u32 = 12;
+pub(super) const ANALYZER_VERSION: u32 = 13;
 use crate::config::{self, Repo};
 use std::process::Command;
 #[derive(Deserialize)]

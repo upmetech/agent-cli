@@ -17,6 +17,10 @@ impl<'a> Class<'a> {
     }
 }
 pub(super) fn build(idx: &Index, g: &mut Graph) {
+    if idx.inputs.profile.discovery.is_some() {
+        discover(idx, g);
+        return;
+    }
     for name in &idx.cfg.operations {
         let key = id("operation", &[&idx.service.key, "http", name]);
         let Some((class, method)) = name.split_once('.') else {
@@ -27,7 +31,13 @@ pub(super) fn build(idx: &Index, g: &mut Graph) {
             g.issue("unknown_operation", &key);
             continue;
         };
-        let Some(controller) = idx.classes.get(class) else {
+        let candidates = idx
+            .classes
+            .iter()
+            .filter(|(k, _)| k.1 == class)
+            .map(|(_, c)| c)
+            .collect::<Vec<_>>();
+        let [controller] = candidates.as_slice() else {
             g.issue("missing_controller", &key);
             continue;
         };
@@ -199,6 +209,7 @@ impl<'i, 'a> Walk<'i, 'a> {
             };
             let Some(file) = c
                 .import_file(dep)
+                .or_else(|| (!c.imports.contains_key(dep)).then(|| PathBuf::from(c.file)))
                 .filter(|p| p.to_str().is_some_and(|s| self.idx.cfg.files.contains(s)))
             else {
                 self.issue("unknown_manager", t);
@@ -242,8 +253,11 @@ impl<'i, 'a> Walk<'i, 'a> {
             let target = if receiver == "this" {
                 Some(c)
             } else {
-                c.dependency(&receiver[5..])
-                    .and_then(|k| self.idx.classes.get(k).filter(|other| c.resolves(k, other)))
+                c.dependency(&receiver[5..]).and_then(|k| {
+                    self.idx
+                        .symbol(c, k)
+                        .and_then(|sym| self.idx.classes.get(&sym))
+                })
             };
             if let Some(target) = target
                 && let Some(m) = target.method(method)
@@ -270,9 +284,8 @@ impl<'i, 'a> Walk<'i, 'a> {
     fn model(&mut self, c: &Class, name: &str, t: &Trail) -> Option<&'i str> {
         if let Some(key) = self
             .idx
-            .models
-            .get(name)
-            .filter(|_| c.resolves(name, &self.idx.classes[name]))
+            .symbol(c, name)
+            .and_then(|sym| self.idx.models.get(&sym))
         {
             Some(key)
         } else {
@@ -312,11 +325,11 @@ impl<'i, 'a> Walk<'i, 'a> {
                 self.issue("dynamic_options", t)
             }
             if let Some(rel) = opts.prop("relations") {
-                self.relations(name, rel, t, 0)
+                self.relations(self.idx.symbol(c, name).unwrap(), rel, t, 0)
             }
         }
     }
-    fn relations(&mut self, name: &str, obj: Ts, t: &Trail, depth: usize) {
+    fn relations(&mut self, name: Symbol, obj: Ts, t: &Trail, depth: usize) {
         if obj.kind() != "object" || depth > 16 {
             self.issue("dynamic_relation", t);
             return;
@@ -341,8 +354,8 @@ impl<'i, 'a> Walk<'i, 'a> {
             }
         }
     }
-    fn related(&mut self, name: &str, prop: &str, t: &Trail) -> Option<(&'a str, Trail)> {
-        let c = &self.idx.classes[name];
+    fn related(&mut self, name: Symbol, prop: &str, t: &Trail) -> Option<(Symbol<'a>, Trail)> {
+        let c = &self.idx.classes[&name];
         let Some(n) = c.members().into_iter().find(|m| m.get("name") == prop) else {
             self.issue("unknown_relation", t);
             return None;
@@ -367,7 +380,7 @@ impl<'i, 'a> Walk<'i, 'a> {
             }
         }
         self.record(key, "relation", &path, vec![prop]);
-        Some((target, path))
+        Some((self.idx.symbol(c, target)?, path))
     }
     fn builder(&mut self, c: &Class, call: Ts, t: &Trail, scope: &Scope) {
         let mut current = call;
@@ -392,7 +405,7 @@ impl<'i, 'a> Walk<'i, 'a> {
                         self.issue("dynamic_alias", t);
                         return;
                     };
-                    let mut aliases = Map::from([(alias, name)]);
+                    let mut aliases = Map::from([(alias, self.idx.symbol(c, name).unwrap())]);
                     for join in joins.into_iter().rev() {
                         let join: Ts = join;
                         let args = join.args();
@@ -415,7 +428,7 @@ impl<'i, 'a> Walk<'i, 'a> {
                                 .and_then(|v| v.field("property"))
                                 .unwrap_or(join),
                         );
-                        if let Some((target, _)) = self.related(from, prop, &path)
+                        if let Some((target, _)) = self.related(*from, prop, &path)
                             && let Some(a) = args.get(1).and_then(|v| v.literal())
                         {
                             aliases.insert(a, target);
@@ -435,6 +448,116 @@ impl<'i, 'a> Walk<'i, 'a> {
                 return;
             };
             current = next;
+        }
+    }
+}
+
+fn discover(idx: &Index, g: &mut Graph) {
+    let mut handlers = Map::<(String, String), Vec<_>>::new();
+    static PARAM: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r":\w+\([^)]*\)").unwrap());
+    for c in idx.classes.values() {
+        let Some(decorator) = c
+            .decl
+            .decor("JsonController")
+            .or_else(|| c.decl.decor("Controller"))
+        else {
+            continue;
+        };
+        if c.imports.get(decorator.get("function")) != Some(&"routing-controllers") {
+            continue;
+        }
+        let base = decorator.args();
+        let Some(base) = base
+            .first()
+            .and_then(|d| d.literal())
+            .or_else(|| base.is_empty().then_some(""))
+        else {
+            g.issue("dynamic_route", c.file);
+            continue;
+        };
+        for method in c
+            .members()
+            .into_iter()
+            .filter(|m| m.kind() == "method_definition")
+        {
+            for d in method.decorators() {
+                let verb = d.get("function");
+                if !matches!(
+                    verb,
+                    "Get" | "Post" | "Delete" | "Put" | "Patch" | "Head" | "Options"
+                ) || c.imports.get(verb) != Some(&"routing-controllers")
+                {
+                    continue;
+                }
+                let args = d.args();
+                let Some(path) = args
+                    .first()
+                    .and_then(|a| a.literal())
+                    .or_else(|| args.is_empty().then_some(""))
+                else {
+                    g.issue("dynamic_route", c.file);
+                    continue;
+                };
+                let route = extract::path(
+                    &PARAM.replace_all(base, ":id"),
+                    &PARAM.replace_all(path, ":id"),
+                );
+                handlers
+                    .entry((verb.to_uppercase(), route))
+                    .or_default()
+                    .push((c, method));
+            }
+        }
+    }
+    for op in g
+        .offers
+        .clone()
+        .iter()
+        .filter(|o| o["service"] == idx.service.key)
+    {
+        let key = op["id"].as_str().unwrap();
+        let pair = (
+            op["method"].as_str().unwrap().into(),
+            op["route"].as_str().unwrap().into(),
+        );
+        let Some(found) = handlers.remove(&pair) else {
+            g.issue("missing_handler", key);
+            continue;
+        };
+        let [(controller, handler)] = found.as_slice() else {
+            g.issue("ambiguous_handler", key);
+            continue;
+        };
+        if g.offers
+            .iter()
+            .filter(|o| {
+                o["id"] == key
+                    || (o["service"] == op["service"]
+                        && o["method"] == op["method"]
+                        && o["route"] == op["route"])
+            })
+            .count()
+            != 1
+        {
+            g.issue("ambiguous_contract", key);
+            continue;
+        }
+        let source = idx.evidence(g, controller.file, *handler);
+        g.nodes.get_mut(key).unwrap()["properties"]["handler"] = json!(source);
+        let mut walk = Walk {
+            idx,
+            g,
+            key,
+            stack: Set::new(),
+            budget: 4096,
+        };
+        walk.method(controller, *handler, &Trail::default(), &[]);
+    }
+    for ((verb, path), items) in handlers {
+        for (c, m) in items {
+            let source = idx.evidence(g, c.file, m);
+            g.diagnostics.push(json!({"code":"handler_without_contract","item":format!("{verb} {path}"),"source":source}));
         }
     }
 }

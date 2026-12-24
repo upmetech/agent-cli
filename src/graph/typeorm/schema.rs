@@ -29,7 +29,8 @@ pub(super) fn build(idx: &mut Index, g: &mut Graph) {
         "Database",
         json!({"class":idx.cfg.database,"engine":"postgres"}),
     );
-    for (&name, class) in &idx.classes {
+    for (&symbol, class) in &idx.classes {
+        let name = symbol.1;
         let Some(entity) = class.decl.decor("Entity") else {
             continue;
         };
@@ -98,16 +99,15 @@ pub(super) fn build(idx: &mut Index, g: &mut Graph) {
         }
         g.node(&key,"Model",json!({"class":name,"engine":"postgres","schema":idx.cfg.schema,"table":table,"origin":"typeorm","explicitName":explicit.is_some(),"columns":columns,"pk":pk,"source":src}));
         g.edge(&db, "CONTAINS", &key, json!({"table":src}));
-        idx.models.insert(name, key);
+        idx.models.insert(symbol, key);
     }
     for (&name, key) in &idx.models {
-        let class = &idx.classes[name];
+        let class = &idx.classes[&name];
         for n in class.members() {
             let Some(target) = relation(n) else { continue };
             let Some(to) = idx
-                .models
-                .get(target)
-                .filter(|_| class.resolves(target, &idx.classes[target]))
+                .symbol(class, target)
+                .and_then(|sym| idx.models.get(&sym))
             else {
                 continue;
             };
