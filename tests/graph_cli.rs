@@ -925,3 +925,38 @@ fn graph_auto_inventory() {
         assert_eq!(cli(r, &["build"], 2)["error"], "invalid_path");
     }
 }
+#[test]
+fn graph_auto_contracts() {
+    let d = auto_workspace();
+    let r = d.path();
+    let p = r.join("src/alpha/openapi.json");
+    fs::write(&p,r#"{"openapi":"3.0.3","servers":[{"url":"/api"}],"paths":{"/items/{id}":{"get":{"operationId":"list"}}}}"#).unwrap();
+    let v = cli(r, &["show", "service:alpha"], 0);
+    assert_eq!(v["edges"][0]["proofs"].as_array().unwrap().len(), 2);
+    fs::write(
+        p,
+        "swagger: '2.0'\npaths: {/other: {get: {operationId: list}}}",
+    )
+    .unwrap();
+    assert!(cli(r, &["build"], 1).to_string().contains("conflict"));
+}
+#[test]
+fn graph_auto_clients() {
+    let d = auto_workspace();
+    let r = d.path();
+    let p = r.join("src/alpha");
+    fs::create_dir_all(p.join("api/clients")).unwrap();
+    fs::rename(p.join("api.yaml"), p.join("api/clients/catalog.yaml")).unwrap();
+    fs::write(
+        p.join("catalog-gen.yaml"),
+        "clients: {catalog: api/clients/catalog.yaml}",
+    )
+    .unwrap();
+    fs::write(
+        r.join("graph.toml"),
+        "[discovery]\nmode='auto'\n[discovery.clients.alpha]\ncatalog='alpha'",
+    )
+    .unwrap();
+    let v = cli(r, &["show", "service:alpha"], 1);
+    assert_eq!(v["edges"], serde_json::json!([]));
+}
