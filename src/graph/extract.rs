@@ -276,6 +276,8 @@ pub fn repo(i: &Inputs, k: &str) -> Graph {
     for service in services.clone() {
         if let Some(cfg) = &service.typeorm {
             typeorm::extract(i, service, cfg, &mut g);
+        } else {
+            typeorm::discover(i, service, &mut g);
         }
     }
     dart::discover(i, k, &mut g);

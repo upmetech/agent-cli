@@ -10,16 +10,24 @@ pub(crate) fn classify(i: &Inputs, k: &str, g: &mut Graph) -> Vec<Service> {
     }
     let mut modules = Map::<String, Service>::new();
     let mut copies = Set::new();
+    let mut orm = Set::new();
     for (file, raw) in files {
-        if !matches!(file.rsplit('.').next(), Some("json" | "yaml" | "yml")) {
-            continue;
-        }
-        if !raw.contains("openapi") && !raw.contains("swagger") && !raw.contains("clients:") {
-            continue;
-        }
-        let Some(doc) = extract::document(raw) else {
-            g.issue("invalid_contract", &format!("{k}/{file}"));
-            continue;
+        let entity = file.ends_with(".ts") && raw.contains("typeorm");
+        let placeholder = Value::Null;
+        let doc = if entity {
+            placeholder
+        } else {
+            if !matches!(file.rsplit('.').next(), Some("json" | "yaml" | "yml")) {
+                continue;
+            }
+            if !raw.contains("openapi") && !raw.contains("swagger") && !raw.contains("clients:") {
+                continue;
+            }
+            let Some(doc) = extract::document(raw) else {
+                g.issue("invalid_contract", &format!("{k}/{file}"));
+                continue;
+            };
+            doc
         };
         let prefix = file
             .match_indices('/')
@@ -39,6 +47,9 @@ pub(crate) fn classify(i: &Inputs, k: &str, g: &mut Graph) -> Vec<Service> {
         } else {
             format!("{k}/{}", prefix.trim_end_matches('/'))
         };
+        if entity {
+            orm.insert(key.clone());
+        }
         let svc = modules.entry(key.clone()).or_insert_with(|| Service {
             key,
             repo: k.into(),
@@ -85,7 +96,7 @@ pub(crate) fn classify(i: &Inputs, k: &str, g: &mut Graph) -> Vec<Service> {
         .into_values()
         .filter_map(|mut s| {
             s.contracts.retain(|f| !copies.contains(f));
-            (!s.contracts.is_empty() || s.generator.is_some()).then_some(s)
+            (orm.contains(&s.key) || !s.contracts.is_empty() || s.generator.is_some()).then_some(s)
         })
         .collect()
 }

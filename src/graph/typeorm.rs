@@ -88,7 +88,9 @@ impl<'a> Ts<'a> {
             .find(|d| d.get("function") == key)
     }
 }
+type Symbol<'a> = (&'a str, &'a str);
 struct Class<'a> {
+    aliases: Map<String, PathBuf>,
     file: &'a str,
     decl: Ts<'a>,
     imports: Map<&'a str, &'a str>,
@@ -97,14 +99,10 @@ impl<'a> Class<'a> {
     fn members(&self) -> Vec<Ts<'a>> {
         self.decl.field("body").map_or_else(Vec::new, Ts::children)
     }
-    fn resolves(&self, name: &str, other: &Self) -> bool {
-        if self.file == other.file {
-            return true;
-        }
-        self.import_file(name)
-            .is_some_and(|p| p == Path::new(other.file))
-    }
     fn import_file(&self, name: &str) -> Option<PathBuf> {
+        if let Some(path) = self.aliases.get(name) {
+            return Some(path.clone());
+        }
         let path = self.imports.get(name).filter(|p| p.starts_with('.'))?;
         let mut full = PathBuf::from(self.file);
         full.pop();
@@ -127,11 +125,23 @@ struct Index<'a> {
     inputs: &'a Inputs,
     service: &'a Service,
     cfg: &'a Config,
-    classes: Map<&'a str, Class<'a>>,
+    classes: Map<Symbol<'a>, Class<'a>>,
     managers: Map<(&'a str, &'a str), usize>,
-    models: Map<&'a str, String>,
+    models: Map<Symbol<'a>, String>,
 }
-impl Index<'_> {
+impl<'a> Index<'a> {
+    fn symbol(&self, c: &Class, name: &str) -> Option<Symbol<'a>> {
+        let path = c.import_file(name);
+        let file = if c.imports.contains_key(name) {
+            path.as_ref()?.to_str()?
+        } else {
+            c.file
+        };
+        self.classes
+            .keys()
+            .copied()
+            .find(|k| Path::new(k.0) == Path::new(file.trim_start_matches("./")) && k.1 == name)
+    }
     fn evidence(&self, g: &mut Graph, file: &str, n: Ts) -> String {
         self.inputs.evidence(g, &self.service.repo, file, n.line())
     }
@@ -204,6 +214,37 @@ pub(super) fn extract(i: &Inputs, s: &Service, cfg: &Config, g: &mut Graph) {
         for name in ambiguous {
             imports.remove(name);
         }
+        let mut aliases = Map::new();
+        if let Some((config, base)) = Path::new(file).ancestors().skip(1).find_map(|dir| {
+            let text = i.files[&s.repo].get(dir.join("tsconfig.json").to_str()?)?;
+            let cfg = serde_json::from_str::<Value>(text).ok()?;
+            Some((cfg, dir))
+        }) {
+            let options = &config["compilerOptions"];
+            if let Some(paths) = options["paths"].as_object() {
+                for (pattern, values) in paths {
+                    let Some([replacement]) = values.as_array().map(Vec::as_slice) else {
+                        continue;
+                    };
+                    let Some(replacement) = replacement.as_str() else {
+                        continue;
+                    };
+                    for (name, module) in &imports {
+                        let Some(tail) = module.strip_prefix(pattern.trim_end_matches('*')) else {
+                            continue;
+                        };
+                        if !pattern.ends_with('*') && !tail.is_empty() {
+                            continue;
+                        }
+                        let path = base
+                            .join(options["baseUrl"].as_str().unwrap_or("."))
+                            .join(replacement.replace('*', tail))
+                            .with_extension("ts");
+                        aliases.insert(name.to_string(), path);
+                    }
+                }
+            }
+        }
         for n in root.children() {
             let decl = n.field("declaration").unwrap_or(n);
             if n.kind() == "export_statement" && decl.kind() == "lexical_declaration" {
@@ -239,6 +280,7 @@ pub(super) fn extract(i: &Inputs, s: &Service, cfg: &Config, g: &mut Graph) {
                                 file,
                                 decl,
                                 imports: imports.clone(),
+                                aliases: aliases.clone(),
                             };
                             let provider = if imports.contains_key("AppDataSource") {
                                 module.import_file("AppDataSource")
@@ -257,16 +299,17 @@ pub(super) fn extract(i: &Inputs, s: &Service, cfg: &Config, g: &mut Graph) {
             if idx
                 .classes
                 .insert(
-                    name,
+                    (*file, name),
                     Class {
                         file,
                         decl,
                         imports: imports.clone(),
+                        aliases: aliases.clone(),
                     },
                 )
                 .is_some()
             {
-                conflicts.insert(name);
+                conflicts.insert((*file, name));
             }
         }
     }
@@ -280,8 +323,8 @@ pub(super) fn extract(i: &Inputs, s: &Service, cfg: &Config, g: &mut Graph) {
         }
     }
     for k in conflicts {
-        idx.classes.remove(k);
-        g.issue("ambiguous_class", k);
+        idx.classes.remove(&k);
+        g.issue("ambiguous_class", k.1);
     }
     schema::build(&mut idx, g);
     operations::build(&idx, g);
@@ -289,3 +332,44 @@ pub(super) fn extract(i: &Inputs, s: &Service, cfg: &Config, g: &mut Graph) {
 mod schema;
 
 mod operations;
+
+pub(super) fn discover(i: &Inputs, s: &Service, g: &mut Graph) {
+    let Some(config) = &i.profile.discovery else {
+        return;
+    };
+    let files = &i.files[&s.repo];
+    let prefix = s
+        .key
+        .split_once('/')
+        .map_or(String::new(), |(_, dir)| format!("{dir}/"));
+    let sources = files
+        .keys()
+        .filter(|f| {
+            f.starts_with(&prefix)
+                && f.ends_with(".ts")
+                && !f[prefix.len()..].match_indices('/').any(|(n, _)| {
+                    files.contains_key(&format!(
+                        "{}{}package.json",
+                        prefix,
+                        &f[prefix.len()..=prefix.len() + n]
+                    ))
+                })
+        })
+        .cloned()
+        .collect::<Set<_>>();
+    if !sources.iter().any(|f| files[f].contains("typeorm")) {
+        return;
+    }
+    let settings = config.postgres.get(&s.repo);
+    let cfg = Config {
+        files: sources,
+        operations: Set::new(),
+        schema: settings.map_or("public", |c| &c.schema).into(),
+        naming: "default".into(),
+        database: settings
+            .filter(|_| prefix.is_empty())
+            .map_or(&s.key, |c| &c.database)
+            .clone(),
+    };
+    extract(i, s, &cfg, g);
+}
