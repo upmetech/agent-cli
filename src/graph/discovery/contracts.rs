@@ -23,7 +23,7 @@ pub(crate) fn classify(i: &Inputs, k: &str, g: &mut Graph) -> Vec<Service> {
             if !raw.contains("openapi") && !raw.contains("swagger") && !raw.contains("clients:") {
                 continue;
             }
-            let Some(doc) = extract::document(raw) else {
+            let Some(doc)=i.cache.borrow_mut().memo(file,"classification",||extract::document(raw).map(|v|json!({"clients":v["clients"],"openapi":v["openapi"],"swagger":v["swagger"],"paths":v["paths"].is_object()}))) else {
                 g.issue("invalid_contract", &format!("{k}/{file}"));
                 continue;
             };
@@ -87,7 +87,7 @@ pub(crate) fn classify(i: &Inputs, k: &str, g: &mut Graph) -> Vec<Service> {
             continue;
         }
         if (doc["openapi"].as_str().is_some_and(|s| s.starts_with("3.")) || doc["swagger"] == "2.0")
-            && doc["paths"].is_object()
+            && doc["paths"] == true
         {
             svc.contracts.push(file.clone());
         }

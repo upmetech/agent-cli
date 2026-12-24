@@ -8,27 +8,80 @@ macro_rules! rx {
 }
 // Retain byte offsets and line locations while excluding comments and strings
 // from dispatch and method-call matching. Annotations still need their paths.
-fn code_only(node: tree_sitter::Node, raw: &str) -> String {
-    let mut bytes = raw.as_bytes()[node.byte_range()].to_vec();
-    let mut pending = vec![node];
-    while let Some(n) = pending.pop() {
-        if matches!(
-            n.kind(),
-            "comment" | "documentation_comment" | "string_literal"
-        ) {
-            for b in
-                &mut bytes[n.start_byte() - node.start_byte()..n.end_byte() - node.start_byte()]
-            {
+#[derive(Serialize, Deserialize)]
+struct MemberSpan {
+    range: std::ops::Range<usize>,
+    line: usize,
+    ignored: Vec<std::ops::Range<usize>>,
+}
+impl MemberSpan {
+    fn new(node: tree_sitter::Node) -> Self {
+        let mut ignored = vec![];
+        let mut pending = vec![node];
+        while let Some(n) = pending.pop() {
+            if matches!(
+                n.kind(),
+                "comment" | "documentation_comment" | "string_literal"
+            ) {
+                ignored.push(n.start_byte() - node.start_byte()..n.end_byte() - node.start_byte());
+            } else {
+                let mut cursor = n.walk();
+                pending.extend(n.named_children(&mut cursor));
+            }
+        }
+        Self {
+            range: node.byte_range(),
+            line: node.start_position().row + 1,
+            ignored,
+        }
+    }
+    fn code(&self, raw: &str) -> String {
+        let mut bytes = raw.as_bytes()[self.range.clone()].to_vec();
+        for range in &self.ignored {
+            for b in &mut bytes[range.clone()] {
                 if *b != b'\n' {
                     *b = b' '
                 }
             }
-        } else {
-            let mut cursor = n.walk();
-            pending.extend(n.named_children(&mut cursor));
         }
+        String::from_utf8(bytes).unwrap()
     }
-    String::from_utf8(bytes).expect("whole Dart syntax ranges")
+}
+#[derive(Serialize, Deserialize)]
+struct Declaration {
+    name: String,
+    base: std::ops::Range<usize>,
+    line: usize,
+    members: Vec<MemberSpan>,
+}
+fn declarations(parser: &mut tree_sitter::Parser, raw: &str) -> (bool, Vec<Declaration>) {
+    let Some(tree) = parser.parse(raw, None) else {
+        return (true, vec![]);
+    };
+    let root = tree.root_node();
+    let mut cur = root.walk();
+    let mut out = vec![];
+    for node in root
+        .named_children(&mut cur)
+        .filter(|n| n.kind() == "class_declaration")
+    {
+        let (Some(name), Some(body)) = (child(node, "identifier"), child(node, "class_body"))
+        else {
+            continue;
+        };
+        let members = body
+            .named_children(&mut body.walk())
+            .filter(|n| n.kind() == "member_declaration")
+            .map(MemberSpan::new)
+            .collect();
+        out.push(Declaration {
+            name: raw[name.byte_range()].into(),
+            base: node.start_byte()..body.start_byte(),
+            line: node.start_position().row + 1,
+            members,
+        });
+    }
+    (root.has_error(), out)
 }
 struct Member {
     code: String,
@@ -52,7 +105,7 @@ fn child<'t>(n: tree_sitter::Node<'t>, kind: &str) -> Option<tree_sitter::Node<'
     let mut c = n.walk();
     n.named_children(&mut c).find(|m| m.kind() == kind)
 }
-fn index(files: &Map<String, String>, g: &mut Graph) -> Index {
+fn index(i: &Inputs, files: &Map<String, String>, g: &mut Graph) -> Index {
     let mut classes = Index::new();
     let mut parser = tree_sitter::Parser::new();
     parser
@@ -60,40 +113,27 @@ fn index(files: &Map<String, String>, g: &mut Graph) -> Index {
         .expect("Dart grammar ABI");
     let mut duplicates = Set::new();
     for (file, raw) in files.iter().filter(|(k, _)| k.ends_with(".dart")) {
-        let Some(tree) = parser.parse(raw, None) else {
-            g.issue("parse", file);
-            continue;
-        };
-        let root = tree.root_node();
-        if root.has_error() {
+        let (err, decls) = i
+            .cache
+            .borrow_mut()
+            .memo(file, "dart", || declarations(&mut parser, raw));
+        if err {
             g.issue("partial_parse", file)
         }
-        let mut cur = root.walk();
-        for node in root
-            .named_children(&mut cur)
-            .filter(|n| n.kind() == "class_declaration")
-        {
-            let (Some(name), Some(body)) = (child(node, "identifier"), child(node, "class_body"))
-            else {
-                continue;
-            };
-            let name = &raw[name.byte_range()];
+        for node in decls {
+            let name = node.name.as_str();
             let mut cl = Class {
                 members: vec![],
                 file: file.clone(),
-                line: node.start_position().row + 1,
-                base: raw[node.start_byte()..body.start_byte()].to_string(),
+                line: node.line,
+                base: raw[node.base].to_string(),
                 methods: Map::new(),
                 fields: Map::new(),
                 handlers: Map::new(),
             };
-            let mut cur = body.walk();
-            for m in body
-                .named_children(&mut cur)
-                .filter(|n| n.kind() == "member_declaration")
-            {
+            for m in node.members {
                 let text =
-                    rx!(r"(?m)//[^\n]*|(?s:/\*.*?\*/)").replace_all(&raw[m.byte_range()], "");
+                    rx!(r"(?m)//[^\n]*|(?s:/\*.*?\*/)").replace_all(&raw[m.range.clone()], "");
                 if cl.base.contains("extends Table") {
                     cl.members.push(text.to_string());
                 }
@@ -117,8 +157,8 @@ fn index(files: &Map<String, String>, g: &mut Graph) -> Index {
                     method.into(),
                     Member {
                         body: text.to_string(),
-                        code: code_only(m, raw),
-                        line: m.start_position().row + 1,
+                        code: m.code(raw),
+                        line: m.line,
                     },
                 );
             }
@@ -205,7 +245,7 @@ pub(super) fn extract_app(i: &Inputs, a: &App, g: &mut Graph) {
         .iter()
         .filter_map(|path| files.get(path).map(|body| (path.clone(), body.clone())))
         .collect();
-    let index = index(&scoped, g);
+    let index = index(i, &scoped, g);
     let auto = i.profile.discovery.is_some();
     let libs = libraries::Libraries::new(&scoped);
     let mut catalog = routes::discover(i, a, &scoped, &index, &libs, g);
@@ -226,7 +266,7 @@ pub(super) fn extract_app(i: &Inputs, a: &App, g: &mut Graph) {
                 && raw.contains("paths")
                 && (raw.contains("openapi") || raw.contains("swagger")))
         {
-            for mut op in extract::routes(raw, file, files, g) {
+            for mut op in extract::cached_routes(i, raw, file, files, g) {
                 op["contract"] = json!(file);
                 api.push(op);
             }

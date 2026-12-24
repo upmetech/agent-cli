@@ -163,6 +163,7 @@ pub(super) fn extract(i: &Inputs, s: &Service, cfg: &Config, g: &mut Graph) {
             g.issue("missing_source", file);
             continue;
         };
+        i.cache.borrow_mut().parsed.insert(file.clone());
         let Some(tree) = parser.parse(text, None) else {
             g.issue("parse_error", file);
             continue;

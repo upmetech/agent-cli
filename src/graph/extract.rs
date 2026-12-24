@@ -101,6 +101,30 @@ fn dependencies(
     }
     signatures
 }
+pub fn cached_routes(
+    i: &Inputs,
+    raw: &str,
+    file: &str,
+    files: &Map<String, String>,
+    g: &mut Graph,
+) -> Vec<Value> {
+    // External references invalidate the document on any module change.
+    if raw
+        .split("$ref")
+        .skip(1)
+        .any(|s| !s.trim_start_matches(['"', '\'', ' ', ':']).starts_with('#'))
+    {
+        i.cache.borrow_mut().parsed.insert(file.into());
+        return routes(raw, file, files, g);
+    }
+    let (rows, issues) = i.cache.borrow_mut().memo(file, "routes", || {
+        let mut local = Graph::default();
+        let rows = routes(raw, file, files, &mut local);
+        (rows, local.diagnostics)
+    });
+    g.diagnostics.extend(issues);
+    rows
+}
 pub fn routes(raw: &str, contract: &str, files: &Map<String, String>, g: &mut Graph) -> Vec<Value> {
     let Some(doc) = document(raw) else {
         g.issue("invalid_contract", contract);
@@ -219,7 +243,7 @@ pub fn repo(i: &Inputs, k: &str) -> Graph {
         g.node(&sid, "Service", json!({"repo":k}));
         for file in &service.contracts {
             let Some(raw) = files.get(file) else { continue };
-            for mut op in routes(raw, file, files, &mut g) {
+            for mut op in cached_routes(i, raw, file, files, &mut g) {
                 let key = id(
                     "operation",
                     &[&service.key, "http", op["name"].as_str().unwrap()],
@@ -266,7 +290,7 @@ pub fn repo(i: &Inputs, k: &str) -> Graph {
                     continue;
                 };
                 let binding = i.evidence(&mut g, k, gen_file, 1);
-                for op in routes(raw, file, files, &mut g) {
+                for op in cached_routes(i, raw, file, files, &mut g) {
                     let proof = i.evidence(&mut g, k, file, op["line"].as_u64().unwrap() as usize);
                     g.uses.push(json!({"from":sid,"type":"DECLARES_CLIENT","targetService":target,"method":op["method"],"path":op["path"],"proof":{"source":proof,"binding":binding}}));
                 }
