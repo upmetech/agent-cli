@@ -270,3 +270,29 @@ files including untracked, non-ignored edits. Limits are 16 MiB per file,
 256 MiB per checkout and 48 path components. Keep credentials outside API
 and source directories. Declare non-application repositories in
 `[discovery.roles]` using template, infrastructure or tooling.
+
+### Automatic graph queries
+
+From the workspace root run agent-cli graph build for a summary, or use
+--json for the whole graph. The screens --json subcommand lists routed
+widgets, paths, unique reachable targets and diagnostic IDs. Use
+graph coverage --json for the inventory, supported analyzer counts,
+unregistered directories, proof chains in uses and missing providers.
+A declaration alone never confirms an operation call.
+
+Use graph show ID --depth 3 or graph callers ID --depth 3. Repeat the
+same command with --cursor TOKEN from nextCursor to continue beyond 100
+nodes. The token is specific to the snapshot, direction, view and depth.
+The visualize --screen CLASS_OR_ID command writes the selected offline trace.
+A missing provider is an open end in the trace. Local selection completeness
+controls exit status for scoped auto queries. Project completeness remains
+visible even when that selection succeeds. Exit 1 means partial, stale or
+missing, exit 2 means an error.
+
+Discovery uses .agent/graph/graph-auto.db separately from the legacy graph.
+Each query checks the inputs again. Status does not rebuild. Verify compares
+a fresh in-memory extraction with the incremental result. A changed module is
+relinked conservatively. TypeScript and documents with external references
+may require module-wide parsing. Counters track distinct processed inputs,
+including manifests. Static analysis cannot establish runtime order or prove
+that a screen without discovered calls has no side effects.

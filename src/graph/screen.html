@@ -81,7 +81,7 @@ function branch(kind,title,subtitle,info) {
 }
 // Ordered evidence is a static path. Merge only identical prefixes within an action.
 function extend(parent,edge,proof,index) {
-    const target = nodes.get(edge.to);
+    const target = nodes.get(edge.to) || edge.pending;
     for(const id of proof.sources || []) {
         const s = graph.evidence[id];
         if(!s) continue;
@@ -90,6 +90,11 @@ function extend(parent,edge,proof,index) {
                 s.repo,[source(id),s.digest]));
         }
         parent = parent.children.get(id);
+    }
+    if(edge.pending){
+        parent.children.set(edge.id,branch('source',target.method+' '+target.path,
+            target.status,[target.targetService,'Связь с серверной операцией не подтверждена']));
+        return;
     }
     const api = edge.type === 'CALLS';
     const title = api ? target.method+' '+target.path : target.class;
@@ -133,6 +138,9 @@ function draw() {
     if(entry) {
         const a = nodes.get(entry.to);
         const links = outgoing(entry.to);
+        for(const [index,u] of (graph.uses || []).entries()) {
+            if(u.from===entry.to && u.status!=='resolved') links.push({pending:u,id:'pending'+index,proofs:[u.proof]});
+        }
         const desc = links.length ? a.trigger : a.trigger+' · дальнейших связей в выборке нет';
         const info = entry.proofs.map(p => source(p.source));
         if(a.cache?.read === 'on-memory-miss') info.push('Чтение из локальной базы при промахе в памяти');
@@ -164,15 +172,16 @@ function draw() {
 $('#name').textContent = screenNode.class;
 document.title = screenNode.class+' · Agent CLI';
 $('#meta').textContent = [...(screenNode.routes || []),'Действий в графе — '+actions.length].join(' · ');
-if(graph.completeness === 'partial') $('#warning').textContent =
-    'Частичное покрытие графа'+(graph.truncated?' · достигнут лимит узлов':'');
+if(graph.projectCompleteness==='partial') $('#warning').textContent =
+    graph.selectionCompleteness==='partial'?'Частичное покрытие графа и выбранного экрана':'Частичное покрытие проекта. В выбранной цепочке нет известных разрывов.';
+if(graph.truncated) add($('footer'),'div','Показана часть графа. Продолжение — agent-cli graph show '+graph.start+' --depth 3');
 for(const edge of actions) {
     const a = nodes.get(edge.to);
     const name = a.event || edge.to.split(':').slice(-2).join('.');
     const label = a.trigger+' → '+name+(outgoing(edge.to).length?'':' · нет связей в выборке');
     select.add(new Option(label,edge.to));
 }
-const initial = actions.find(e => nodes.get(e.to).trigger === 'initState' && outgoing(e.to).length)
+const initial = actions.find(e => nodes.get(e.to).trigger === 'initState' && outgoing(e.to).length) || actions.find(e => (graph.uses || []).some(u => u.from===e.to && u.status!=='resolved'))
              || actions.find(e => outgoing(e.to).length);
 if(initial) select.value = initial.to;
 if(!actions.length) {
@@ -183,7 +192,7 @@ select.onchange = draw;
 add($('footer'),'div','Снимок · '+graph.snapshotId);
 if(graph.diagnostics.length) {
     const details = add($('footer'),'details');
-    add(details,'summary','Диагностика проекта · '+graph.diagnostics.length);
+    add(details,'summary','Диагностика экрана · '+graph.diagnostics.length);
     for(const d of graph.diagnostics) add(details,'div',d.code+' · '+d.item);
 }
 draw();

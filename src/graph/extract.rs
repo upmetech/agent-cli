@@ -308,6 +308,11 @@ pub fn repo(i: &Inputs, k: &str) -> Graph {
     for app in i.profile.applications.iter().filter(|a| a.repo == k) {
         super::dart::extract_app(i, app, &mut g);
     }
+    if i.profile.discovery.is_some() {
+        for d in &mut g.diagnostics {
+            d["repo"] = json!(k);
+        }
+    }
     g
 }
 pub fn link(i: &Inputs, g: &mut Graph) {

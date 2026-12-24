@@ -33,7 +33,7 @@ pub fn execute(root: &Path, a: &GraphArgs, i: &Inputs) -> Result<Option<(Value, 
     if !file.exists() && (status || verify) {
         ensure!(!verify, "baseline_missing");
         return Ok(Some((
-            json!({"schemaVersion":"graph.v1","freshness":"missing"}),
+            json!({"schemaVersion":"graph.v1","projectCompleteness":"partial","freshness":"missing"}),
             1,
         )));
     }
@@ -101,8 +101,17 @@ pub fn execute(root: &Path, a: &GraphArgs, i: &Inputs) -> Result<Option<(Value, 
             "invalid_snapshot"
         );
         let fresh = baseline.as_ref() == Some(&i.snapshot);
+        let mut current = Graph::default();
+        if fresh {
+            let mut stmt=tx.prepare("SELECT body FROM packets JOIN links USING(digest) WHERE view=? ORDER BY json_extract(body,'$.repo')")?;
+            for row in stmt.query_map([&i.view], |r| r.get::<_, String>(0))? {
+                current.merge(serde_json::from_str::<Packet>(&row?)?.facts)
+            }
+            extract::link(i, &mut current);
+        }
+        let has_gaps = !current.diagnostics.is_empty();
         return Ok(Some((
-            json!({"schemaVersion":"graph.v1","snapshotId":baseline,"inputs":i.meta,"freshness":if fresh{"fresh"}else if baseline.is_none(){"missing"}else{"stale"}}),
+            json!({"schemaVersion":"graph.v1","snapshotId":baseline,"projectCompleteness":if fresh && !has_gaps{"complete"}else{"partial"},"inputs":i.meta,"freshness":if fresh{"fresh"}else if baseline.is_none(){"missing"}else{"stale"}}),
             u8::from(!fresh),
         )));
     }

@@ -1111,3 +1111,36 @@ fn graph_auto_race() {
     assert_eq!(v["coverage"]["counters"]["parsedFiles"], 0);
     assert_eq!(cli(r, &["verify"], 0)["matches"], true);
 }
+#[test]
+fn graph_auto_coverage() {
+    let d = auto_workspace();
+    let r = d.path();
+    let p = r.join("src/alpha/api.yaml");
+    let spec = (0..150).fold("openapi: 3.0.3\npaths:\n".to_string(), |s, n| {
+        s + &format!("  /n{n}: {{get: {{operationId: op{n}}}}}\n")
+    });
+    fs::write(&p, &spec).unwrap();
+    let first = cli(r, &["show", "service:alpha"], 1);
+    let cursor = first["nextCursor"].as_str().unwrap();
+    let args = ["show", "service:alpha", "--cursor", cursor];
+    let second = cli(r, &args, 0);
+    assert_eq!(second["selectionCompleteness"], "complete");
+    let mut ids = std::collections::BTreeSet::new();
+    for page in [&first, &second] {
+        for e in page["edges"].as_array().unwrap() {
+            assert!(ids.insert(e["id"].as_str().unwrap()));
+            for field in ["from", "to"] {
+                assert!(
+                    page["nodes"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|n| n["id"] == e[field])
+                );
+            }
+        }
+    }
+    assert_eq!(ids.len(), 150);
+    fs::write(p, spec + "  /extra: {post: {operationId: extra}}").unwrap();
+    assert_eq!(cli(r, &args, 2)["error"], "invalid_cursor");
+}

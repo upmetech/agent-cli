@@ -319,7 +319,7 @@ pub(super) fn extract_app(i: &Inputs, a: &App, g: &mut Graph) {
                         .is_some_and(|v| v.handlers.contains_key(name))
                     {
                         if receiver.ends_with("Bloc") {
-                            g.issue("unresolved_handler", name)
+                            g.issue("unresolved_handler", if auto { &key } else { name })
                         }
                         continue;
                     }
@@ -391,11 +391,25 @@ impl Context<'_> {
             return;
         }
         let Some(cl) = self.index.get(class) else {
-            g.issue("unresolved_class", class);
+            g.issue(
+                "unresolved_class",
+                if self.inputs.profile.discovery.is_some() {
+                    action
+                } else {
+                    class
+                },
+            );
             return;
         };
         let Some(m) = cl.methods.get(method) else {
-            g.issue("unresolved_method", method);
+            g.issue(
+                "unresolved_method",
+                if self.inputs.profile.discovery.is_some() {
+                    action
+                } else {
+                    method
+                },
+            );
             return;
         };
         chain.push(self.inputs.evidence(g, &self.app.repo, &cl.file, m.line));
@@ -484,7 +498,14 @@ impl Context<'_> {
                     }
                 }
             } else {
-                g.issue("unresolved_dao", &cap[2])
+                g.issue(
+                    "unresolved_dao",
+                    if self.inputs.profile.discovery.is_some() {
+                        action
+                    } else {
+                        &cap[2]
+                    },
+                )
             }
         }
         if body.contains("readCached:")
@@ -503,7 +524,14 @@ impl Context<'_> {
             if let Some(target) = self.libs.resolve(self.index, &cl.file, target) {
                 self.walk(g, action, &target, &c[2], chain.clone(), seen);
             } else if target.ends_with("Repository") || target.ends_with("Provider") {
-                g.issue("unresolved_class", target)
+                g.issue(
+                    "unresolved_class",
+                    if self.inputs.profile.discovery.is_some() {
+                        action
+                    } else {
+                        target
+                    },
+                )
             }
         }
     }

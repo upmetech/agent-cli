@@ -15,6 +15,10 @@ pub(super) fn write(root: &Path, response: &Value) -> Result<PathBuf> {
         "completeness",
         "truncated",
         "diagnostics",
+        "uses",
+        "projectCompleteness",
+        "selectionCompleteness",
+        "nextCursor",
     ]
     .into_iter()
     .map(|k| (k, &response[k]))

@@ -43,6 +43,11 @@ pub(super) fn discover(
             }
         }
         let body = String::from_utf8(bytes).unwrap();
+        for m in rx!(r"\b(?:Stateful)?ShellRoute(?:\.indexedStack)?\s*\(").find_iter(&body) {
+            let line = body[..m.start()].bytes().filter(|b| *b == b'\n').count() + 1;
+            g.skipped
+                .push(json!({"repo":a.repo,"file":file,"line":line,"reason":"shell"}));
+        }
         let mut parents: Vec<(usize, String)> = vec![];
         for m in rx!(r"\b(?:GoRoute|MaterialPageRoute)(?:<[^>]*>)?\s*\(").find_iter(&body) {
             let push = m.as_str().starts_with("Material");
@@ -92,6 +97,12 @@ pub(super) fn discover(
             };
             parents.push((m.end() + end, path.clone()));
             let Some(builder) = rx!(r"\b(?:builder|pageBuilder)\s*:").find(route) else {
+                if route.contains("redirect:") {
+                    g.skipped
+                        .push(json!({"repo":a.repo,"file":file,"line":line,"reason":"redirect"}));
+                } else {
+                    g.issue("unresolved_route", &location);
+                }
                 continue;
             };
             let mut candidates = Set::new();

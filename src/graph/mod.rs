@@ -51,6 +51,8 @@ pub struct GraphArgs {
     view: Option<String>,
     #[arg(long, global = true)]
     snapshot: Option<String>,
+    #[arg(long, global = true)]
+    cursor: Option<String>,
 }
 #[derive(clap::Subcommand)]
 enum Cmd {
@@ -128,6 +130,8 @@ struct Graph {
     diagnostics: Vec<Value>,
     uses: Vec<Value>,
     offers: Vec<Value>,
+    #[serde(default)]
+    skipped: Vec<Value>,
     evidence: Map<String, Value>,
 }
 impl Graph {
@@ -158,12 +162,17 @@ impl Graph {
         self.edges.extend(g.edges);
         self.diagnostics.extend(g.diagnostics);
         self.uses.extend(g.uses);
+        self.skipped.extend(g.skipped);
         self.offers.extend(g.offers);
         self.evidence.extend(g.evidence);
     }
 }
 pub fn run(args: GraphArgs) -> Result<u8> {
     let result = (|| {
+        ensure!(
+            args.cursor.is_none() || matches!(args.command, Cmd::Show { .. } | Cmd::Callers { .. }),
+            "invalid_cursor"
+        );
         let root = std::env::current_dir()?;
         let lock = fs::File::open(&root)?;
         fs2::FileExt::try_lock_shared(&lock)?;
@@ -181,7 +190,18 @@ pub fn run(args: GraphArgs) -> Result<u8> {
                 if args.json {
                     println!("{v}")
                 } else {
-                    query::print(&v)
+                    if matches!(args.command, Cmd::Build) {
+                        println!(
+                            "{} · {} · {} nodes · {} edges · {} diagnostics",
+                            v["snapshotId"],
+                            v["completeness"],
+                            v["nodes"].as_array().unwrap().len(),
+                            v["coverage"]["edges"],
+                            v["diagnostics"].as_array().unwrap().len()
+                        );
+                    } else {
+                        query::print(&v)
+                    }
                 }
                 return Ok(code);
             }
@@ -195,7 +215,7 @@ pub fn run(args: GraphArgs) -> Result<u8> {
                 "ambiguous_screen" | "baseline_missing" | "inputs_changed" | "unknown_id"
                 | "busy" | "registry_mismatch" | "invalid_origin" | "invalid_path"
                 | "invalid_profile" | "invalid_checkout" | "invalid_registry"
-                | "invalid_snapshot" => msg.as_str(),
+                | "invalid_cursor" | "invalid_snapshot" => msg.as_str(),
                 _ => "graph_error",
             };
             println!("{}", json!({"schemaVersion":"graph.v1","error":code}));
