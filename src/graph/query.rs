@@ -152,6 +152,9 @@ pub fn response(a: &GraphArgs, i: &Inputs, g: Graph) -> Result<(Value, u8)> {
     if truncated {
         result["truncationReason"] = json!("node_limit");
     }
+    if matches!(a.command, Cmd::Screens) {
+        result["screens"] = screens(&g);
+    }
     if matches!(a.command, Cmd::Coverage) {
         result["uses"] = json!(g.uses);
     }
@@ -165,6 +168,11 @@ pub fn response(a: &GraphArgs, i: &Inputs, g: Graph) -> Result<(Value, u8)> {
     Ok((result, u8::from(partial)))
 }
 pub fn print(v: &Value) {
+    if let Some(rows) = v["screens"].as_array() {
+        for row in rows {
+            println!("{} {}", row["id"], row["routes"]);
+        }
+    }
     println!(
         "{} · {} · {}",
         v["snapshotId"], v["freshness"], v["completeness"]
@@ -195,4 +203,29 @@ pub fn print(v: &Value) {
     if v["coverage"].is_object() {
         println!("{}", v["coverage"])
     }
+}
+fn screens(g: &Graph) -> Value {
+    let mut rows = vec![];
+    for (key, n) in &g.nodes {
+        if n["type"] != "Screen" {
+            continue;
+        }
+        let mut known = Set::from([key.as_str()]);
+        for kind in ["CONTAINS", "CALLS", "READS", "WATCHES", "WRITES"] {
+            for e in g.edges.values() {
+                if e["type"] == kind && known.contains(e["from"].as_str().unwrap()) {
+                    known.insert(e["to"].as_str().unwrap());
+                }
+            }
+        }
+        let count = |prefix: &str| known.iter().filter(|k| k.starts_with(prefix)).count();
+        let issues = g
+            .diagnostics
+            .iter()
+            .filter(|d| d["item"].as_str().is_some_and(|s| known.contains(s)))
+            .map(|d| hash(d.to_string()))
+            .collect::<Vec<_>>();
+        rows.push(json!({"id":key,"class":n["properties"]["class"],"routes":n["properties"]["routes"],"actionCount":count("action:"),"apiCount":count("operation:"),"localModelCount":count("model:")-count("model:postgres:"),"postgresModelCount":count("model:postgres:"),"diagnosticIds":issues,"completeness":if issues.is_empty(){"complete"}else{"partial"}}));
+    }
+    Value::Array(rows)
 }
