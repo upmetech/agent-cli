@@ -517,6 +517,17 @@ fn discover(idx: &Index, g: &mut Graph) {
         .filter(|o| o["service"] == idx.service.key)
     {
         let key = op["id"].as_str().unwrap();
+        let prefix = idx
+            .inputs
+            .profile
+            .discovery
+            .as_ref()
+            .and_then(|c| c.postgres.get(&idx.service.repo))
+            .map_or("", |db| db.route_prefix.as_str());
+        if extract::path(prefix, op["route"].as_str().unwrap()) != op["path"] {
+            g.issue("route_prefix_mismatch", key);
+            continue;
+        }
         let pair = (
             op["method"].as_str().unwrap().into(),
             op["route"].as_str().unwrap().into(),

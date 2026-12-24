@@ -41,7 +41,7 @@ fn refs(v: &Value, out: &mut Set<String>) {
         _ => {}
     }
 }
-fn relative(base: &str, file: &str) -> Option<String> {
+pub(super) fn relative(base: &str, file: &str) -> Option<String> {
     let mut p = Path::new(base).parent()?.to_owned();
     for c in Path::new(file).components() {
         match c {
@@ -204,6 +204,7 @@ pub fn routes(raw: &str, contract: &str, files: &Map<String, String>, g: &mut Gr
                 .unwrap_or_else(|| format!("{method} {pattern}"));
             let mut references = Set::new();
             refs(op, &mut references);
+            let before = g.diagnostics.len();
             let deps = dependencies(
                 op,
                 &base,
@@ -211,6 +212,9 @@ pub fn routes(raw: &str, contract: &str, files: &Map<String, String>, g: &mut Gr
                 files,
                 g,
             );
+            for issue in &mut g.diagnostics[before..] {
+                issue["operationName"] = json!(name);
+            }
             references.retain(|r| {
                 r.starts_with("#/")
                     && !r.contains(['?', '@', ':'])
@@ -243,7 +247,16 @@ pub fn repo(i: &Inputs, k: &str) -> Graph {
         g.node(&sid, "Service", json!({"repo":k}));
         for file in &service.contracts {
             let Some(raw) = files.get(file) else { continue };
-            for mut op in cached_routes(i, raw, file, files, &mut g) {
+            let before = g.diagnostics.len();
+            let ops = cached_routes(i, raw, file, files, &mut g);
+            for issue in &mut g.diagnostics[before..] {
+                if let Some(name) = issue["operationName"].as_str() {
+                    let key = id("operation", &[&service.key, "http", name]);
+                    issue["file"] = json!(file);
+                    issue["item"] = json!(key);
+                }
+            }
+            for mut op in ops {
                 let key = id(
                     "operation",
                     &[&service.key, "http", op["name"].as_str().unwrap()],
@@ -282,9 +295,10 @@ pub fn repo(i: &Inputs, k: &str) -> Graph {
                     g.issue("unknown_client", client);
                     continue;
                 };
-                let file = &gen_file
-                    .rsplit_once('/')
-                    .map_or_else(|| file.to_string(), |(p, _)| format!("{p}/{file}"));
+                let Some(ref file) = relative(gen_file, file) else {
+                    g.issue("invalid_client", gen_file);
+                    continue;
+                };
                 let Some(raw) = files.get(file) else {
                     g.issue("missing_client", file);
                     continue;
@@ -307,6 +321,11 @@ pub fn repo(i: &Inputs, k: &str) -> Graph {
     dart::discover(i, k, &mut g);
     for app in i.profile.applications.iter().filter(|a| a.repo == k) {
         super::dart::extract_app(i, app, &mut g);
+    }
+    if i.profile.discovery.is_some() {
+        for d in &mut g.diagnostics {
+            d["repo"] = json!(k);
+        }
     }
     g
 }

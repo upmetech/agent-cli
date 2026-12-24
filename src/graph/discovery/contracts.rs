@@ -20,7 +20,13 @@ pub(crate) fn classify(i: &Inputs, k: &str, g: &mut Graph) -> Vec<Service> {
             if !matches!(file.rsplit('.').next(), Some("json" | "yaml" | "yml")) {
                 continue;
             }
-            if !raw.contains("openapi") && !raw.contains("swagger") && !raw.contains("clients:") {
+            if !raw.contains("openapi")
+                && !raw.contains("swagger")
+                && !raw.contains("clients:")
+                && !file.contains("openapi")
+                && !file.contains("swagger")
+                && !file.starts_with("api/")
+            {
                 continue;
             }
             let Some(doc)=i.cache.borrow_mut().memo(file,"classification",||extract::document(raw).map(|v|json!({"clients":v["clients"],"openapi":v["openapi"],"swagger":v["swagger"],"paths":v["paths"].is_object()}))) else {
@@ -61,7 +67,12 @@ pub(crate) fn classify(i: &Inputs, k: &str, g: &mut Graph) -> Vec<Service> {
         if let Some(clients) = doc["clients"].as_object() {
             for (name, path) in clients {
                 if let Some(path) = path.as_str() {
-                    copies.insert(format!("{prefix}{path}"));
+                    if let Some(source) = extract::relative(file, path) {
+                        copies.insert(source);
+                    } else {
+                        g.issue("invalid_client", file);
+                        continue;
+                    }
                     if let Some(target) = c.clients.get(k).and_then(|m| m.get(name)) {
                         svc.clients.insert(name.clone(), target.clone());
                     } else {

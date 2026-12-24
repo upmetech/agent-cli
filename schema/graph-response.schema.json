@@ -2,6 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
   "properties": {
+    "projectCompleteness":{"enum":["complete","partial"]}, "selectionCompleteness":{"enum":["complete","partial"]}, "screens":{"type":"array"}, "nextCursor":{"type":["string","null"]}, "coverage":{"type":"object"}, "uses":{"type":"array"},
     "schemaVersion": {
       "type": "string",
       "const": "graph.v1"

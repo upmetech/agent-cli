@@ -117,7 +117,7 @@ impl Local {
     pub(super) fn access(&self, g: &mut Graph, action: &str, body: &str, chain: &[String]) {
         for c in rx!(r"\b(select|into|update|delete)\s*\(\s*(\w+)\s*,?\s*\)").captures_iter(body) {
             let Some(table) = self.tables.get(&c[2]) else {
-                g.issue("unresolved_table", &c[2]);
+                g.issue("unresolved_table", action);
                 continue;
             };
             let tail = &body[c.get(0).unwrap().end()..];
