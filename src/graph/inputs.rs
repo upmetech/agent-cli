@@ -1,5 +1,5 @@
 use super::*;
-pub(super) const ANALYZER_VERSION: u32 = 7;
+pub(super) const ANALYZER_VERSION: u32 = 8;
 use crate::config::{self, Repo};
 use std::process::Command;
 #[derive(Deserialize)]
@@ -15,6 +15,7 @@ pub struct Inputs {
     pub meta: Map<String, Value>,
     pub view: String,
     pub snapshot: String,
+    pub inventory: Value,
     pub issues: Vec<String>,
 }
 impl Inputs {
@@ -52,6 +53,10 @@ fn git(p: &Path, args: &[&str]) -> Result<String> {
 fn read(p: &Path) -> Result<String> {
     fs::read_to_string(p).context("invalid_path")
 }
+fn fallback(root: &Path) -> Result<PathBuf> {
+    let name = root.file_name().context("invalid_registry")?;
+    safe(root, &Path::new("src").join(name).join("agent.toml"))
+}
 fn inventory(root: &Path, a: &GraphArgs) -> Result<(Vec<Repo>, PathBuf)> {
     let main = safe(root, Path::new("agent.toml"))?;
     let canonical = if main.exists() {
@@ -63,7 +68,9 @@ fn inventory(root: &Path, a: &GraphArgs) -> Result<(Vec<Repo>, PathBuf)> {
     } else {
         None
     };
-    let (mut repos, file) = if let Some(file) = &a.registry {
+    let auto = a.registry.is_none() && canonical.is_none();
+    let default = if auto { Some(fallback(root)?) } else { None };
+    let (mut repos, file) = if let Some(file) = a.registry.as_ref().or(default.as_ref()) {
         let f = safe(root, file)?;
         let mut r: Registry = config::decode(&read(&f)?).context("invalid_registry")?;
         r.repositories.sort();
@@ -86,6 +93,17 @@ fn inventory(root: &Path, a: &GraphArgs) -> Result<(Vec<Repo>, PathBuf)> {
                 && urls.insert(r.url.to_lowercase()),
             "invalid_registry"
         )
+    }
+    if auto {
+        let record = repos
+            .iter()
+            .find(|r| Some(std::ffi::OsStr::new(&r.name)) == root.file_name())
+            .context("invalid_registry")?;
+        checkout(root, record, &Map::new())?;
+        ensure!(
+            safe(root, &file.with_file_name("graph.toml"))?.is_file(),
+            "invalid_profile"
+        );
     }
     Ok((repos, file))
 }
@@ -128,14 +146,34 @@ fn yaml(raw: &str) -> Result<Value> {
 }
 pub fn capture(root: &Path, a: &GraphArgs) -> Result<Inputs> {
     let (repos, reg) = inventory(root, a)?;
-    let cfg = safe(
+    let mut cfg = safe(
         root,
         &a.config
             .clone()
             .unwrap_or_else(|| reg.with_file_name("graph.toml")),
     )?;
-    let raw = read(&cfg)?;
-    let profile: Profile = config::decode(&raw).context("invalid_profile")?;
+    if !cfg.exists() && a.config.is_none() && reg == root.join("agent.toml") {
+        let secondary = fallback(root)?;
+        if secondary.exists() {
+            let mut other: Registry =
+                config::decode(&read(&secondary)?).context("invalid_registry")?;
+            other.repositories.sort();
+            ensure!(other.repositories == repos, "registry_mismatch");
+            checkout(
+                root,
+                repos
+                    .iter()
+                    .find(|r| Some(std::ffi::OsStr::new(&r.name)) == root.file_name())
+                    .context("invalid_registry")?,
+                &Map::new(),
+            )?;
+            cfg = safe(root, &secondary.with_file_name("graph.toml"))?;
+        }
+    }
+    let mut raw = read(&cfg)?;
+    let mut profile: Profile = config::decode(&raw).context("invalid_profile")?;
+    let mut inventory = discovery::prepare(root, &repos, &cfg, &mut raw, &mut profile)?;
+    let auto = profile.discovery.is_some();
     let mut selected = Map::<String, Set<String>>::new();
     let mut keys = Set::new();
     for s in &profile.services {
@@ -201,6 +239,18 @@ pub fn capture(root: &Path, a: &GraphArgs) -> Result<Inputs> {
     let mut issues = vec![];
     for r in &repos {
         let k = &r.name;
+        if let Some(c) = &profile.discovery {
+            if let Some(role) = c.roles.get(k).filter(|r| *r != "client") {
+                inventory["repositories"][k] = json!({"status":"excluded","reason":role});
+                continue;
+            }
+            if !safe(root, &Path::new("src").join(k))?.exists() {
+                inventory["repositories"][k] = json!({"status":"missing"});
+                issues.push(k.clone());
+                continue;
+            }
+            selected.entry(k.clone()).or_default();
+        }
         let Some(paths) = selected.get_mut(k) else {
             if !profile
                 .excluded
@@ -227,6 +277,16 @@ pub fn capture(root: &Path, a: &GraphArgs) -> Result<Inputs> {
         .split('\0')
         .map(String::from)
         .collect::<Set<_>>();
+        if auto {
+            paths.extend(discovery::inventory::scan(&base, &allowed, &mut issues, k)?);
+            let status = if paths.is_empty() {
+                issues.push(format!("{k}:unsupported"));
+                "unsupported"
+            } else {
+                "indexed"
+            };
+            inventory["repositories"][k] = json!({"status":status,"files":paths.len()});
+        }
         let tracked = git(&base, &["ls-tree", "-r", "-z", "HEAD"])?
             .split('\0')
             .filter_map(|s| {
@@ -236,7 +296,7 @@ pub fn capture(root: &Path, a: &GraphArgs) -> Result<Inputs> {
             .collect::<Map<_, _>>();
         let mut content = Map::new();
         let mut hashes = Map::new();
-        let mut dirty = Map::new();
+
         while let Some(file) = paths.pop_first() {
             if content.contains_key(&file) {
                 continue;
@@ -245,7 +305,7 @@ pub fn capture(root: &Path, a: &GraphArgs) -> Result<Inputs> {
             ensure!(
                 matches!(
                     path.extension().and_then(|v| v.to_str()),
-                    Some("yaml" | "yml" | "json" | "dart" | "go" | "ts" | "rs")
+                    Some("yaml" | "yml" | "json" | "dart" | "go" | "ts" | "rs" | "mod")
                 ) && !file.split('/').any(|v| matches!(
                     v,
                     "vendor" | "build" | "test" | "tests" | ".git"
@@ -269,25 +329,19 @@ pub fn capture(root: &Path, a: &GraphArgs) -> Result<Inputs> {
                     }
                 }
             }
-            if matches!(
-                path.extension().and_then(|v| v.to_str()),
-                Some("yaml" | "yml" | "json")
-            ) && let Ok(v) = yaml(&body)
+            if !auto
+                && matches!(
+                    path.extension().and_then(|v| v.to_str()),
+                    Some("yaml" | "yml" | "json")
+                )
+                && let Ok(v) = yaml(&body)
             {
                 collect_refs(&v, &file, paths);
             }
             hashes.insert(file.clone(), hash(&body));
-            dirty.insert(
-                file.clone(),
-                match tracked.get(&file) {
-                    Some(sha) => {
-                        json!(*sha != git(&base, &["hash-object", "--no-filters", "--", &file])?)
-                    }
-                    None => json!(true),
-                },
-            );
             content.insert(file, body);
         }
+        let dirty = discovery::inventory::dirty(&base, &content, &tracked)?;
         meta.insert(k.clone(),json!({"checkout":base.strip_prefix(root)?,"head":head,"files":hashes,"dirty":dirty,"profile":hash(&raw),"analyzerVersion":ANALYZER_VERSION}));
         files.insert(k.clone(), content);
     }
@@ -301,13 +355,17 @@ pub fn capture(root: &Path, a: &GraphArgs) -> Result<Inputs> {
         "invalid_profile"
     );
     let view = hash(format!("{root:?}{overrides:?}{cfg:?}{reg:?}"));
-    let snapshot = hash(format!("{view}{meta:?}{repos:?}{issues:?}{}", hash(&raw)));
+    let snapshot = hash(format!(
+        "{view}{meta:?}{repos:?}{issues:?}{inventory}{}",
+        hash(&raw)
+    ));
     Ok(Inputs {
         profile,
         files,
         meta,
         view,
         snapshot,
+        inventory,
         issues,
     })
 }

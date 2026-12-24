@@ -851,3 +851,77 @@ fn graph_typeorm_bad_pair() {
         );
     }
 }
+
+fn auto_workspace() -> tempfile::TempDir {
+    let d = workspace();
+    fs::write(d.path().join("graph.toml"), "[discovery]\nmode='auto'").unwrap();
+    d
+}
+#[test]
+fn graph_auto_registry() {
+    let d = auto_workspace();
+    let root = d.path();
+    let ws = root.join("alpha");
+    fs::create_dir(&ws).unwrap();
+    fs::rename(root.join("src"), ws.join("src")).unwrap();
+    let repo = ws.join("src/alpha");
+    for (file, name) in [
+        ("registry.toml", "agent.toml"),
+        ("graph.toml", "graph.toml"),
+    ] {
+        fs::rename(root.join(file), repo.join(name)).unwrap();
+    }
+    let run = || {
+        Command::new(env!("CARGO_BIN_EXE_agent-cli"))
+            .current_dir(&ws)
+            .args(["graph", "build", "--json"])
+            .output()
+            .unwrap()
+    };
+    let result = run();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stdout)
+    );
+    fs::write(
+        repo.join("graph.toml"),
+        "services=[]\n[discovery]\nmode='auto'",
+    )
+    .unwrap();
+    assert_eq!(run().status.code(), Some(2));
+    fs::write(repo.join("graph.toml"), "[discovery]\nmode='auto'").unwrap();
+    fs::write(
+        repo.join("agent.toml"),
+        "[[repositories]]\nname='alpha'\nurl='https://github.com/wrong/alpha'",
+    )
+    .unwrap();
+    assert_eq!(run().status.code(), Some(2));
+}
+#[test]
+fn graph_auto_inventory() {
+    let d = auto_workspace();
+    let r = d.path();
+    let repo = r.join("src/alpha");
+    fs::create_dir(r.join("src/elsewhere")).unwrap();
+    fs::write(r.join("src/elsewhere/agent.toml"), "broken").unwrap();
+    fs::write(repo.join(".gitignore"), "ignored.ts").unwrap();
+    fs::create_dir(repo.join("tests")).unwrap();
+    for f in ["ignored.ts", "tests/test.ts", "secret.env", "source.ts"] {
+        fs::write(repo.join(f), "export class Example{}").unwrap();
+    }
+    let v = cli(r, &["build"], 0);
+    assert_eq!(v["coverage"]["unregistered"][0], "elsewhere");
+    assert_eq!(v["inputs"]["alpha"]["files"].as_object().unwrap().len(), 2);
+    fs::write(repo.join("ignored.ts"), "changed").unwrap();
+    assert_eq!(cli(r, &["status"], 0)["freshness"], "fresh");
+    fs::rename(repo.join("source.ts"), repo.join("moved.ts")).unwrap();
+    assert_eq!(cli(r, &["status"], 1)["freshness"], "stale");
+    fs::remove_file(repo.join("moved.ts")).unwrap();
+    assert_ne!(cli(r, &["build"], 0)["snapshotId"], v["snapshotId"]);
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(r.join("registry.toml"), repo.join("bad.ts")).unwrap();
+        assert_eq!(cli(r, &["build"], 2)["error"], "invalid_path");
+    }
+}
